@@ -52,7 +52,7 @@ final class Project extends \ImpactGraph\Project
 
     public function rules(ClassRepository $classes, Graph $graph, array $changes): Rules
     {
-        return new Rules($this, $classes, $graph);
+        return new Rules($this, $classes, $graph, $changes);
     }
 
     public function hasDeclarations(string $path): bool
@@ -67,13 +67,50 @@ final class Project extends \ImpactGraph\Project
 
     public function notFollowed(string $path): ?string
     {
-        return preg_match('~(^|/)(DependencyInjection|Resources/config)/.*\.(php|xml|ya?ml)$|^config/~', $path)
-            ? 'service configuration is not followed' : null;
+        return self::isServiceFile($path) ? 'service configuration is not followed' : null;
+    }
+
+    /** @return list<string> containers that Symfony compiled in debug mode, the newest first */
+    public function containers(): array
+    {
+        $files = glob("$this->root/var/cache/*/*DebugContainer.xml") ?: [];
+        usort($files, static fn($a, $b) => filemtime($b) <=> filemtime($a));
+        return $files;
+    }
+
+    /** A file that can change the services and is newer than the container. */
+    public function newerServiceFile(int $time): ?string
+    {
+        $directories = array_filter(array_map('realpath', [...$this->plugins, "$this->root/src", "$this->root/config"]));
+        $files = $this->filesIn($directories, ['php', 'xml', 'yaml', 'yml'], ['node_modules', '.git', 'vendor']);
+        foreach (["$this->root/composer.lock", ...$files] as $file) {
+            if (!is_file($file) || filemtime($file) <= $time) {
+                continue;
+            }
+            $path = $this->relative($file);
+            if ($path === 'composer.lock' || self::isServiceFile($path) || (str_ends_with($file, '.php')
+                && preg_match('/function\s+getSubscribedEvents\b|#\[\s*(\\\\?\w+)*\\\\?As[A-Z]/', (string)file_get_contents($file)))
+            ) {
+                return $path;
+            }
+        }
+        return null;
+    }
+
+    /** @return list<string> */
+    public function namespacesOf(string $plugin): array
+    {
+        return array_keys($this->json("$this->root/$plugin/composer.json")['autoload']['psr-4'] ?? []);
     }
 
     public function testCommand(string $file): array
     {
         return ['phpunit', null];
+    }
+
+    private static function isServiceFile(string $path): bool
+    {
+        return (bool)preg_match('~(^|/)(DependencyInjection|Resources/config)/.*\.(php|xml|ya?ml)$|^config/~', $path);
     }
 
     /** Only links that lead out of the project: a link to a plugin of this project is another name for the same files. */

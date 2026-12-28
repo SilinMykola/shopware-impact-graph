@@ -3,24 +3,101 @@ declare(strict_types=1);
 
 namespace ImpactGraph\Shopware;
 
-use ImpactGraph\{ClassRepository, Graph};
+use ImpactGraph\{ClassInfo, ClassRepository, Graph, TypeResolver};
 
-/** What Shopware connects outside PHP code. */
+/** Decorators and event listeners, from the compiled container. */
 final class Rules extends \ImpactGraph\Rules
 {
-    public function __construct(Project $project, ClassRepository $classes, Graph $graph)
+    private readonly TypeResolver $types;
+    private ?Container $container = null;
+    /** @var array<string, string> */
+    private array $errors = [];
+
+    /** @param list<array> $changes see ChangeDetector::detect() */
+    public function __construct(private readonly Project $shopware, ClassRepository $classes, Graph $graph, array $changes)
     {
-        parent::__construct($project, $classes, $graph);
-        $graph->warnings[] = 'Decorators, event listeners and routes of Shopware are not shown yet.';
+        parent::__construct($shopware, $classes, $graph);
+        $this->types = new TypeResolver($classes);
+        $graph->warnings[] = 'Routes of Shopware are not shown yet.';
+        $files = $shopware->containers();
+        if (!$files) {
+            $graph->warnings[] = 'Decorators and event listeners are not shown: var/cache has no container of the debug mode. '
+                . 'This command creates it: APP_ENV=dev APP_DEBUG=1 bin/console cache:clear';
+            return;
+        }
+        $name = $shopware->relative($files[0]);
+        try {
+            $this->container = new Container($files[0]);
+        } catch (\RuntimeException $e) {
+            $this->errors[$name] = $e->getMessage();
+            return;
+        }
+        if (count($files) > 1) {
+            $graph->warnings[] = "Decorators and event listeners come from $name, the newest container of " . count($files) . '.';
+        }
+        if ($newer = $shopware->newerServiceFile((int)filemtime($files[0]))) {
+            $graph->warnings[] = "$newer is newer than the container of Shopware. Decorators and event listeners can be outdated.";
+        }
+        $this->warnAboutInactivePlugins($changes);
     }
 
+    /** Decorators, and the listeners of its events. */
     public function attached(string $id, string $class, string $method): void
     {
+        foreach ($this->container->chains ?? [] as $service => $chain) {
+            foreach ($chain as $position => $inner) {
+                if (!$this->runs($inner, $class, $method)) {
+                    continue;
+                }
+                foreach (array_slice($chain, 0, $position) as $i => $decorator) {
+                    if ($declaring = $this->declaring($decorator, $method)) {
+                        $to = $this->method($this->container->classes[$decorator], $declaring->methods[strtolower($method)]['name'], 1, null, 'decorator');
+                        $count = count($chain) - 1;
+                        $this->graph->edge($id, $to, 'decorated by',
+                            ['note' => "decorator of $service" . ($count > 1 ? ', runs ' . ($i + 1) . " of $count" : '')]);
+                    }
+                }
+            }
+        }
+        $info = $this->classes->get($class);
+        foreach ($info ? $this->events($info, $method) : [] as [$event, , $named]) {
+            $this->event($event, 1);
+            $this->graph->edge($id, "event:$event", 'dispatches',
+                ['note' => $named ? 'under a name that is built at runtime, its listeners are not known' : null]);
+            foreach ($named ? [] : $this->container->listeners ?? [] as $listener) {
+                if ($listener['event'] === $event && $declaring = $this->declaring($listener['service'], $listener['method'])) {
+                    $to = $this->method($this->container->classes[$listener['service']],
+                        $declaring->methods[strtolower($listener['method'])]['name'], 2, null, 'observer');
+                    $this->graph->edge("event:$event", $to, 'observed by', ['note' => "priority {$listener['priority']}"]);
+                }
+            }
+        }
     }
 
+    /** The decorated method, and the events of a listener. */
     public function spreadsTo(string $id, string $class, string $method, int $level): array
     {
-        return [];
+        $next = [];
+        foreach ($this->container->chains ?? [] as $service => $chain) {
+            $decorated = array_pop($chain);
+            $declaring = $this->declaring($decorated, $method);
+            if ($declaring && array_filter($chain, fn($decorator) => $this->runs($decorator, $class, $method))) {
+                $name = $declaring->methods[strtolower($method)]['name'];
+                $to = $this->method($declaring->name, $name, $level);
+                $this->graph->edge($id, $to, 'changes result of', ['note' => "decorator of $service"]);
+                if ($this->graph->nodes[$to]['level'] === $level) {
+                    $next[$to] = [$declaring->name, $name];
+                }
+            }
+        }
+        foreach ($this->container->listeners ?? [] as $listener) {
+            if (strcasecmp($listener['method'], $method) === 0 && $this->runs($listener['service'], $class, $method)) {
+                $this->event($listener['event'], $level);
+                $this->graph->edge($id, "event:{$listener['event']}", 'runs on', ['note' => "priority {$listener['priority']}"]);
+                $this->dispatchers($listener['event'], $level + 1);
+            }
+        }
+        return $next;
     }
 
     public function declaration(array $change): array
@@ -28,14 +105,26 @@ final class Rules extends \ImpactGraph\Rules
         return [];
     }
 
+    /** The container passes the target to every constructor parameter of the caller that has the receiver's type. */
     public function isCertain(?string $caller, string $receiver, string $target, string $method): bool
     {
+        $constructor = $caller === null ? null : $this->classes->declaring($caller, '__construct');
+        if (!in_array($receiver, array_column($constructor?->methods['__construct']['params'] ?? [], 0), true)) {
+            return false;
+        }
+        foreach (array_keys($this->container->classes ?? [], $caller, true) as $service) {
+            $given = array_filter($this->container->arguments[$service] ?? [],
+                fn($argument) => $this->classes->isA($this->container->classes[$argument] ?? '', $receiver));
+            if ($given && !array_filter($given, fn($argument) => !$this->runs($argument, $target, $method))) {
+                return true;
+            }
+        }
         return false;
     }
 
     public function errors(): array
     {
-        return [];
+        return $this->errors;
     }
 
     protected function entryPoints(string $class, string $method): array
@@ -46,5 +135,87 @@ final class Rules extends \ImpactGraph\Rules
     protected function kind(string $class, string $method): string
     {
         return 'method';
+    }
+
+    private function declaring(string $service, string $method): ?ClassInfo
+    {
+        return $this->classes->declaring($this->container->classes[$service] ?? '', $method);
+    }
+
+    /** Does a call of the method on the service run the code of this class? */
+    private function runs(string $service, string $class, string $method): bool
+    {
+        return $this->declaring($service, $method)?->name === $class;
+    }
+
+    private function event(string $event, int $level): void
+    {
+        $this->graph->node("event:$event", $level, 'event', str_contains($event, '\\')
+            ? ['context' => 'event'] + $this->classData($event) : ['label' => $event, 'context' => 'event']);
+    }
+
+    /** @return list<array{string, int, bool}> events that a method dispatches: class, line, has a name of its own */
+    private function events(ClassInfo $class, string $method): array
+    {
+        $events = [];
+        foreach ($class->methods[strtolower($method)]['calls'] ?? [] as $call) {
+            if (!isset($call[4])) {
+                continue;
+            }
+            [, $receiver, $line, , [$argument, $named]] = $call;
+            $dispatchers = array_filter($this->types->resolve($receiver, $class, strtolower($method)),
+                fn($type) => $this->classes->isA($type, 'Psr\EventDispatcher\EventDispatcherInterface'));
+            foreach ($dispatchers ? $this->types->resolve($argument, $class, strtolower($method)) : [] as $event) {
+                $events[] = [$event, $line, $named];
+            }
+        }
+        return $events;
+    }
+
+    private function dispatchers(string $event, int $level): void
+    {
+        if (!str_contains($event, '\\')) {
+            $this->graph->warnings[] = "What dispatches the event $event is not known: its name is built at runtime.";
+            return;
+        }
+        $name = substr($event, strrpos($event, '\\') + 1);
+        foreach ($this->project->files() as $file) {
+            if (Project::isTest($this->project->relative($file))) {
+                continue;
+            }
+            $code = (string)file_get_contents($file);
+            if (!str_contains($code, $name) || !str_contains($code, 'dispatch(')) {
+                continue;
+            }
+            foreach ($this->classes->inFile($file) as $class) {
+                foreach ($class->methods as $method) {
+                    foreach ($this->events($class, $method['name']) as [$dispatched, $line, $named]) {
+                        if ($dispatched === $event && !$named) {
+                            $to = $this->method($class->name, $method['name'], $level);
+                            $this->graph->edge("event:$event", $to, 'dispatched by', ['file' => $this->project->relative($file), 'line' => $line]);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /** Shopware makes a service of the main class of every active plugin. */
+    private function warnAboutInactivePlugins(array $changes): void
+    {
+        $plugins = [];
+        foreach ($changes as $change) {
+            $file = $change['file'] ?? $this->classes->get($change['class'] ?? '')?->file;
+            if ($file && preg_match('~^custom/(static-)?plugins/[^/]+~', $this->project->relative($file), $m)) {
+                $plugins[$m[0]] = true;
+            }
+        }
+        foreach (array_keys($plugins) as $plugin) {
+            $namespaces = $this->shopware->namespacesOf($plugin);
+            if (!array_filter($this->container->classes, static fn($class) => array_filter($namespaces, static fn($n) => str_starts_with($class, $n)))) {
+                $this->graph->warnings[] = "The plugin $plugin has no service in the container, so it is not active. "
+                    . 'Its decorators and event listeners are not shown.';
+            }
+        }
     }
 }
