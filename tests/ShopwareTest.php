@@ -129,6 +129,7 @@ final class ShopwareTest extends TestCase
         self::assertSame(['Acme\Plugin\Caller::run', 'Acme\Plugin\DependencyInjection\Pass::process'], $this->changed($graph));
         $this->assertEdge($graph, 'Acme\Plugin\Caller::run', 'called by', 'Acme\Plugin\Service::start');
         self::assertSame([
+            "$plugin/DependencyInjection/Pass.php: service configuration is not followed",
             "$plugin/DependencyInjection/services.php: service configuration is not followed",
             "$plugin/Resources/config/routes.yaml: service configuration is not followed",
             "$plugin/Resources/config/services.xml: service configuration is not followed",

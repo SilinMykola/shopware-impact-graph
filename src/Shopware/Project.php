@@ -55,12 +55,17 @@ final class Project extends \ImpactGraph\Project
         return new Rules($this, $classes, $graph);
     }
 
-    public function declarations(string $path, string $content): ?array
+    public function hasDeclarations(string $path): bool
     {
-        return null;
+        return false;
     }
 
-    public function skipReason(string $path): ?string
+    public function declarations(string $path, string $content): array
+    {
+        return [];
+    }
+
+    public function notFollowed(string $path): ?string
     {
         return preg_match('~(^|/)(DependencyInjection|Resources/config)/.*\.(php|xml|ya?ml)$|^config/~', $path)
             ? 'service configuration is not followed' : null;
