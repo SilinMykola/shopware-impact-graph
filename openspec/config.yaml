@@ -1,0 +1,7 @@
+schema: spec-driven
+
+context: |
+  The tool reads the code of a shop. It never runs, includes or autoloads it, and it
+  writes nothing into the shop except the index in var/impact-graph.
+  The output for Magento must not change unless a spec says so.
+  No number in a document that was not measured.
