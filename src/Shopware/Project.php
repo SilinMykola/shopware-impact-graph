@@ -1,0 +1,92 @@
+<?php
+declare(strict_types=1);
+
+namespace ImpactGraph\Shopware;
+
+use ImpactGraph\{ClassRepository, Graph};
+
+/** A Shopware 6 project: the core, packages for Shopware and plugins, also those that are not active. */
+final class Project extends \ImpactGraph\Project
+{
+    public const NAME = 'Shopware';
+    protected const LINKS = 'vendor/*/*,custom/plugins/*,custom/static-plugins/*';
+
+    /** @var list<string> */
+    private readonly array $plugins;
+    /** @var list<string>|null */
+    private ?array $files = null;
+    /** @var array<string, string>|null */
+    private ?array $outside = null;
+
+    /** @param bool $useIndex read and write the index in var/impact-graph */
+    public function __construct(string $root, bool $useIndex = true)
+    {
+        parent::__construct($root, $useIndex);
+        $this->plugins = glob("$this->root/custom/{plugins,static-plugins}/*", GLOB_BRACE | GLOB_ONLYDIR) ?: [];
+        foreach ($this->plugins as $directory) {
+            // Shopware, not Composer, loads the classes of these plugins.
+            $this->addPsr4($this->json("$directory/composer.json")['autoload']['psr-4'] ?? [], $directory);
+        }
+    }
+
+    /** A plugin with its own copy of the core has no bin/console. */
+    public static function isRoot(string $directory): bool
+    {
+        return is_dir("$directory/vendor/shopware/core") && is_file("$directory/bin/console");
+    }
+
+    public function files(): array
+    {
+        if ($this->files === null) {
+            $directories = [];
+            foreach (["$this->root/src", ...$this->plugins, ...$this->packagesForShopware()] as $directory) {
+                // Composer can install a plugin of this project as a link to its folder.
+                if ($real = realpath($directory)) {
+                    $directories[$real] = true;
+                }
+            }
+            $this->files = $this->filesIn(array_keys($directories), ['php'], ['node_modules', '.git', 'vendor']);
+        }
+        return $this->files;
+    }
+
+    public function rules(ClassRepository $classes, Graph $graph, array $changes): Rules
+    {
+        return new Rules($this, $classes, $graph);
+    }
+
+    public function declarations(string $path, string $content): ?array
+    {
+        return null;
+    }
+
+    public function skipReason(string $path): ?string
+    {
+        return preg_match('~(^|/)(DependencyInjection|Resources/config)/.*\.(php|xml|ya?ml)$|^config/~', $path)
+            ? 'service configuration is not followed' : null;
+    }
+
+    public function testCommand(string $file): array
+    {
+        return ['phpunit', null];
+    }
+
+    /** Only links that lead out of the project: a link to a plugin of this project is another name for the same files. */
+    protected function links(): array
+    {
+        return $this->outside ??= array_filter(parent::links(), fn($real) => !str_starts_with($real, "$this->root/"), ARRAY_FILTER_USE_KEY);
+    }
+
+    /** @return list<string> */
+    private function packagesForShopware(): array
+    {
+        $result = [];
+        foreach ($this->packages as $directory => $package) {
+            $names = [$package['name'], ...array_keys($package['require'] ?? [])];
+            if (str_starts_with($package['type'] ?? '', 'shopware-') || preg_grep('~^shopware/~', $names)) {
+                $result[] = $directory;
+            }
+        }
+        return $result;
+    }
+}
