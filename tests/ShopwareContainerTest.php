@@ -212,12 +212,62 @@ final class ShopwareContainerTest extends TestCase
         self::assertContains('What dispatches the event foo.written is not known: its name is built at runtime.', $graph->warnings);
     }
 
+    public function testMessagesScheduledTasksAndCommandsAreWaysIntoTheCode(): void
+    {
+        $task = 'Shopware\Core\Framework\MessageQueue\ScheduledTask';
+        $old = 'Shopware\Core\Framework\MessageQueue\Handler';
+        $files = [
+            'composer.json' => '{"autoload": {"psr-4": {"Shopware\\\\Core\\\\Framework\\\\MessageQueue\\\\": "queue/", "App\\\\": "app/"}}}',
+            'queue/ScheduledTask/ScheduledTask.php' => "<?php namespace $task; abstract class ScheduledTask {}",
+            'queue/ScheduledTask/ScheduledTaskHandler.php' => "<?php namespace $task; abstract class ScheduledTaskHandler { public function __invoke(\$task) { \$this->run(); } abstract public function run(); }",
+            'queue/Handler/AbstractMessageHandler.php' => "<?php namespace $old; abstract class AbstractMessageHandler { public function __invoke(\$message) { \$this->handle(\$message); } abstract public function handle(\$message); }",
+            'app/Clean.php' => "<?php namespace App; class Clean extends \\$task\\ScheduledTask {}",
+            'app/CleanHandler.php' => "<?php namespace App; class CleanHandler extends \\$task\\ScheduledTaskHandler { public function run() {} }",
+            'app/OldHandler.php' => "<?php namespace App; class OldHandler extends \\$old\\AbstractMessageHandler { public function handle(\$message) {} }",
+            'app/Handler.php' => '<?php namespace App; class Handler { public function __invoke(Mail $mail) {} public function other(Sms $sms) {} public function helper() {} }',
+            'app/Invokable.php' => '<?php namespace App; class Invokable { public function __invoke() {} }',
+            'app/Wrapped.php' => '<?php namespace App; class Wrapped { public function __invoke() {} }',
+            'app/Command.php' => '<?php namespace App; class Command { protected function execute() {} public function helper() {} }',
+        ];
+        foreach ($files as $path => $content) {
+            $this->write($path, $content);
+        }
+        $service = static fn(string $class): string => "<service id=\"$class\" class=\"$class\"/>";
+        $descriptor = static fn(string $id, string $service, string $options = ''): string => "<service id=\"$id\" class=\"Symfony\Component\Messenger\Handler\HandlerDescriptor\">"
+            . "<argument type=\"service\" id=\"$service\"/><argument type=\"collection\">$options</argument></service>";
+        $handled = static fn(string $message, string ...$ids): string => "<argument key=\"$message\" type=\"iterator\">"
+            . implode('', array_map(static fn($id) => "<argument type=\"service\" id=\"$id\"/>", $ids)) . '</argument>';
+        $this->container($service('App\CleanHandler') . $service('App\OldHandler') . $service('App\Handler') . $service('App\Command') . '<service id="alias" alias="App\Handler"/>'
+            . $descriptor('d1', 'App\CleanHandler') . $descriptor('d2', 'App\OldHandler') . $descriptor('d3', 'alias')
+            . $descriptor('d4', 'App\Handler', '<argument key="method">other</argument><argument key="priority">1</argument>')
+            . '<service id="locator" class="Symfony\Component\Messenger\Handler\HandlersLocator"><argument type="collection">'
+            . $handled('App\Clean', 'd1') . $handled('App\Mail', 'd2', 'd3') . $handled('App\Sms', 'd4') . '</argument></service>'
+            . '<service id="console.command_loader" class="Symfony\Component\Console\CommandLoader\ContainerCommandLoader"><argument type="service" id="x"/>'
+            . '<argument type="collection"><argument key="app:run">App\Command</argument><argument key="app:alias">App\Command</argument>'
+            . '<argument key="app:invoke">App\Invokable</argument><argument key="app:wrapped">App\Wrapped.command</argument></argument></service>'
+            . $service('App\Invokable') . $service('App\Wrapped') . '<service id="App\Wrapped.command" class="Symfony\Component\Console\Command\Command">'
+            . '<call method="setCode"><argument type="service" id="App\Wrapped"/></call></service>');
+
+        $entries = fn(string $id): array => $this->analyzer()->symbol($id, 1)->nodes[$id]['entry'];
+        self::assertSame(['scheduled task: App\Clean'], $entries('App\CleanHandler::run'));
+        self::assertSame(['message: App\Mail'], $entries('App\OldHandler::handle'));
+        self::assertSame(['message: App\Mail'], $entries('App\Handler::__invoke'));
+        self::assertSame(['message: App\Sms'], $entries('App\Handler::other'));
+        self::assertSame(['command: app:run', 'command: app:alias'], $entries('App\Command::execute'));
+        self::assertSame(['command: app:invoke'], $entries('App\Invokable::__invoke'));
+        self::assertSame(['command: app:wrapped'], $entries('App\Wrapped::__invoke'));
+        // The same method of the base class runs for every task: it does not say which one.
+        foreach (['App\Handler::helper', 'App\Command::helper', "$task\\ScheduledTaskHandler::__invoke"] as $id) {
+            self::assertSame([], $entries($id));
+        }
+    }
+
     public function testAMissingOrBrokenContainer(): void
     {
         unlink("$this->root/" . self::CONTAINER);
         $graph = $this->analyzer()->symbol('Core\Foo::load', 1);
         $this->assertEdge($graph, 'Core\Foo::load', 'called by', 'Core\Caller::run');
-        self::assertContains('Decorators and event listeners are not shown: var/cache has no container of the debug mode. '
+        self::assertContains('Decorators, event listeners, message handlers and console commands are not shown: var/cache has no container of the debug mode. '
             . 'This command creates it: APP_ENV=dev APP_DEBUG=1 bin/console cache:clear', $graph->warnings);
 
         foreach (['<container><services>', ''] as $broken) {
@@ -236,7 +286,7 @@ final class ShopwareContainerTest extends TestCase
         touch("$this->root/var/cache/test_h2/OtherDebugContainer.xml", time() - 100);
         $graph = $this->analyzer()->symbol('Core\Foo::load', 1);
         self::assertCount(2, $this->notes($graph, 'Core\Foo::load', 'decorated by'));
-        self::assertSame(['Decorators and event listeners come from ' . self::CONTAINER . ', the newest container of 2.'], $this->about('newest', $graph));
+        self::assertSame(['Decorators, event listeners, message handlers and console commands come from ' . self::CONTAINER . ', the newest container of 2.'], $this->about('newest', $graph));
     }
 
     public function testAnOldContainer(): void
@@ -252,7 +302,7 @@ final class ShopwareContainerTest extends TestCase
         foreach ($changes as $path => $content) {
             $this->write($path, $content);
             touch("$this->root/$path", time() + 100);
-            self::assertSame(["$path is newer than the container of Shopware. Decorators and event listeners can be outdated."],
+            self::assertSame(["$path is newer than the container of Shopware. Decorators, event listeners, message handlers and console commands can be outdated."],
                 $this->about('outdated', $this->analyzer()->symbol('Core\Foo::load')));
             touch("$this->root/$path", time() - 100);
         }
@@ -263,7 +313,7 @@ final class ShopwareContainerTest extends TestCase
 
     public function testAPluginThatIsNotActive(): void
     {
-        self::assertSame(['The plugin custom/plugins/Off has no service in the container, so it is not active. Its decorators and event listeners are not shown.'],
+        self::assertSame(['The plugin custom/plugins/Off has no service in the container, so it is not active. Its decorators, event listeners, message handlers and console commands are not shown.'],
             $this->about('not active', $this->analyzer()->symbol('Off\Service::run')));
         self::assertSame([], $this->about('not active', $this->analyzer()->symbol('Acme\OuterFoo::load')));
         self::assertSame([], $this->about('not active', $this->analyzer()->symbol('Core\Foo::load')));
