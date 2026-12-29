@@ -78,7 +78,9 @@ final class Container
         $this->classes = $classes;
         $this->arguments = array_map(fn($ids) => array_map($this->resolve(...), $ids), $arguments);
         $chains = [];
-        foreach (array_keys($decorated) as $id) {
+        // The tag of the last decorator names the innermost service, so it does not show the decorators between them.
+        $inner = $this->wrappedServices() + $inner;
+        foreach (array_keys($decorated + $this->decoratedByName($inner, array_map($this->resolve(...), array_keys($decorated)))) as $id) {
             $service = $this->resolve($id);
             while (isset($inner[$service]) && !in_array($service, $chains[$id] ?? [], true)) {
                 $chains[$id][] = $service;
@@ -98,6 +100,47 @@ final class Container
         }
         $this->handlers = $handlers;
         $this->listeners = array_map(fn($listener) => ['service' => $this->resolve($listener['service'])] + $listener, $listeners);
+    }
+
+    /**
+     * Symfony gives the wrapped service the name "<decorator>.inner" if the decorator does not choose another one.
+     *
+     * @return array<string, string> decorator => wrapped service
+     */
+    private function wrappedServices(): array
+    {
+        $inner = [];
+        foreach (array_keys($this->classes + $this->aliases) as $id) {
+            $decorator = preg_replace('/\.inner$/', '', $id);
+            if ($decorator !== $id && isset($this->classes[$decorator])) {
+                $inner[$decorator] = $id;
+            }
+        }
+        return $inner;
+    }
+
+    /**
+     * Symfony 5.4 writes no tag, newer versions write none if the decorated name was an alias already.
+     * The decorated name is an alias of the last decorator.
+     *
+     * @param array<string, string> $inner
+     * @param list<string> $tagged last decorators with a tag
+     * @return array<string, true>
+     */
+    private function decoratedByName(array $inner, array $tagged): array
+    {
+        $names = [];
+        foreach ($this->aliases as $name => $service) {
+            $names[$service][] = $name;
+        }
+        $decorated = [];
+        foreach (array_diff(array_keys($inner), array_map($this->resolve(...), $inner), $tagged) as $last) {
+            for ($service = $last; isset($inner[$service]); $service = $this->resolve($inner[$service]));
+            // Several names can lead to the decorator. In Shopware the decorated service is named after its class.
+            $candidates = $names[$last] ?? [$last];
+            $decorated[in_array($this->classes[$service], $candidates, true) ? $this->classes[$service] : $candidates[0]] = true;
+        }
+        return $decorated;
     }
 
     private function resolve(string $id): string
