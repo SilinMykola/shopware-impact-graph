@@ -89,7 +89,7 @@ final class Project extends \ImpactGraph\Project
             }
             $path = $this->relative($file);
             if ($path === 'composer.lock' || self::isServiceFile($path) || (str_ends_with($file, '.php')
-                && preg_match('/function\s+getSubscribedEvents\b|#\[\s*(\\\\?\w+)*\\\\?As[A-Z]/', (string)file_get_contents($file)))
+                && preg_match('/function\s+getSubscribedEvents\b|#\[\s*\\\\?(\w+\\\\)*As[A-Z]/', (string)file_get_contents($file)))
             ) {
                 return $path;
             }

@@ -43,10 +43,10 @@ final class Container
                     $decorated[$child->getAttribute('id')] = true;
                 } elseif ($child->localName === 'call' && $child->getAttribute('method') === 'addListener') {
                     [$event, $callback, $priority] = self::elements($child) + [null, null, null];
-                    if (!$callback) {
+                    [$listener, $method] = $callback?->getAttribute('type') === 'collection' ? self::elements($callback) + [null, null] : [$callback, null];
+                    if (!$listener) {
                         continue;
                     }
-                    [$listener, $method] = $callback->getAttribute('type') === 'collection' ? self::elements($callback) + [1 => null] : [$callback, null];
                     $listeners[] = ['event' => $event->textContent, 'service' => self::id($listener),
                         'method' => $method?->textContent ?? '__invoke', 'priority' => (int)$priority?->textContent];
                 }

@@ -181,7 +181,7 @@ final class ShopwareContainerTest extends TestCase
             . $call("$event<argument type=\"service\" id=\"Acme\Invokable\"/><argument>2</argument>")
             . $call("$event<argument type=\"service\"><service class=\"Acme\Invokable\"/></argument><argument>1</argument>")
             . $call("$event<argument>a_function</argument>")
-            . $call('<argument type="service" id="Acme\Listener"/>') . '</service>');
+            . $call('<argument type="service" id="Acme\Listener"/>') . $call("$event<argument type=\"collection\"/>") . '</service>');
 
         self::assertSame(['Acme\Listener::first' => 'priority 3', 'Acme\Invokable::__invoke' => 'priority 2'],
             $this->notes($this->analyzer()->symbol('Core\Loader::created', 1), 'event:Core\Event\Loaded', 'observed by'));
@@ -246,6 +246,8 @@ final class ShopwareContainerTest extends TestCase
             'custom/plugins/Acme/src/Resources/config/services.xml' => '<container/>',
             'custom/plugins/Acme/src/Subscriber.php' => '<?php namespace Acme; class Subscriber { public static function getSubscribedEvents(): array { return []; } }',
             'custom/plugins/Acme/src/Attribute.php' => '<?php namespace Acme; #[\Symfony\Component\EventDispatcher\Attribute\AsEventListener] class Attribute {}',
+            // The attribute comes after a long one of another kind.
+            'custom/plugins/Acme/src/Handler.php' => '<?php namespace Acme; #[DisallowInstantiationInIntegrationTests] #[AsMessageHandler] class Handler {}',
         ];
         foreach ($changes as $path => $content) {
             $this->write($path, $content);
