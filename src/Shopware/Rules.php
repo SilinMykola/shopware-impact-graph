@@ -62,7 +62,9 @@ final class Rules extends \ImpactGraph\Rules
                     continue;
                 }
                 foreach (array_slice($chain, 0, $position) as $i => $decorator) {
-                    if ($declaring = $this->declaring($decorator, $method)) {
+                    $declaring = $this->declaring($decorator, $method);
+                    // A decorator that only inherits the changed method runs the same code and wraps nothing.
+                    if ($declaring && $declaring->name !== $class) {
                         $to = $this->method($this->container->classes[$decorator], $declaring->methods[strtolower($method)]['name'], 1, null, 'decorator');
                         $count = count($chain) - 1;
                         $this->graph->edge($id, $to, 'decorated by',
@@ -93,7 +95,7 @@ final class Rules extends \ImpactGraph\Rules
         foreach ($this->container->chains ?? [] as $service => $chain) {
             $decorated = array_pop($chain);
             $declaring = $this->declaring($decorated, $method);
-            if ($declaring && array_filter($chain, fn($decorator) => $this->runs($decorator, $class, $method))) {
+            if ($declaring && $declaring->name !== $class && array_filter($chain, fn($decorator) => $this->runs($decorator, $class, $method))) {
                 $name = $declaring->methods[strtolower($method)]['name'];
                 $to = $this->method($declaring->name, $name, $level);
                 $this->graph->edge($id, $to, 'changes result of', ['note' => "decorator of $service"]);
@@ -208,7 +210,10 @@ final class Rules extends \ImpactGraph\Rules
     private function dispatchers(string $event, int $level): void
     {
         if (!str_contains($event, '\\')) {
-            $this->graph->warnings[] = "What dispatches the event $event is not known: its name is built at runtime.";
+            $warning = "What dispatches the event $event is not known: its name is built at runtime.";
+            if (!in_array($warning, $this->graph->warnings, true)) {
+                $this->graph->warnings[] = $warning;
+            }
             return;
         }
         $this->dispatched ??= $this->allDispatched();

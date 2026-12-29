@@ -103,6 +103,15 @@ final class ShopwareContainerTest extends TestCase
         $this->assertEdge($graph, 'Core\Foo::load', 'called by', 'Core\Caller::run');
     }
 
+    public function testAMethodThatNoDecoratorOverridesIsNotDecorated(): void
+    {
+        $this->write('vendor/shopware/core/AbstractFoo.php', '<?php namespace Core; abstract class AbstractFoo { abstract public function load(); public function shared() {} }');
+        $graph = $this->analyzer()->symbol('Core\AbstractFoo::shared', 1);
+
+        self::assertSame(['Core\AbstractFoo::shared'], array_keys($graph->nodes));
+        self::assertSame([], $graph->edges);
+    }
+
     public function testTheContainerTellsWhichCallersAreCertain(): void
     {
         // The caller gets the outer decorator, and each decorator gets the next one.
@@ -172,18 +181,20 @@ final class ShopwareContainerTest extends TestCase
 
     public function testListenersInOtherFormsThanTheOneOfSymfony(): void
     {
-        $this->write('custom/plugins/Acme/src/Invokable.php', '<?php namespace Acme; class Invokable { public function __invoke() {} }');
+        foreach (['Invokable', 'Inline'] as $class) {
+            $this->write("custom/plugins/Acme/src/$class.php", "<?php namespace Acme; class $class { public function __invoke() {} }");
+        }
         $call = static fn(string $arguments): string => "<call method=\"addListener\">$arguments</call>";
         $event = '<argument>Core\Event\Loaded</argument>';
         $this->container('<service id="alias" alias="Acme\Listener"/><service id="Acme\Listener" class="Acme\Listener"/><service id="Acme\Invokable" class="Acme\Invokable"/>'
             . '<service id="dispatcher" class="Dispatcher">'
             . $call("$event<argument type=\"collection\"><argument type=\"service_closure\" id=\"alias\"/><argument>first</argument></argument><argument>3</argument>")
             . $call("$event<argument type=\"service\" id=\"Acme\Invokable\"/><argument>2</argument>")
-            . $call("$event<argument type=\"service\"><service class=\"Acme\Invokable\"/></argument><argument>1</argument>")
+            . $call("$event<argument type=\"service\"><service class=\"Acme\Inline\"/></argument><argument>1</argument>")
             . $call("$event<argument>a_function</argument>")
             . $call('<argument type="service" id="Acme\Listener"/>') . $call("$event<argument type=\"collection\"/>") . '</service>');
 
-        self::assertSame(['Acme\Listener::first' => 'priority 3', 'Acme\Invokable::__invoke' => 'priority 2'],
+        self::assertSame(['Acme\Listener::first' => 'priority 3', 'Acme\Invokable::__invoke' => 'priority 2', 'Acme\Inline::__invoke' => 'priority 1'],
             $this->notes($this->analyzer()->symbol('Core\Loader::created', 1), 'event:Core\Event\Loaded', 'observed by'));
     }
 
@@ -210,6 +221,9 @@ final class ShopwareContainerTest extends TestCase
         $graph = $this->analyzer()->symbol('Acme\Listener::written', 1);
         self::assertSame(['event:foo.written' => 'priority 0'], $this->notes($graph, 'Acme\Listener::written', 'runs on'));
         self::assertContains('What dispatches the event foo.written is not known: its name is built at runtime.', $graph->warnings);
+
+        // Two listeners of one event.
+        self::assertCount(1, $this->about('foo.written', $this->analyzer()->symbol('Acme\Listener', 1)));
     }
 
     public function testMessagesScheduledTasksAndCommandsAreWaysIntoTheCode(): void
@@ -325,7 +339,8 @@ final class ShopwareContainerTest extends TestCase
             . "<argument type=\"collection\"><argument type=\"service_closure\" id=\"Acme\\Listener\"/><argument>$method</argument></argument><argument>$priority</argument></call>";
         $this->container('<service id="Acme\Listener" class="Acme\Listener"/><service id="event_dispatcher" alias="debug.event_dispatcher"/>'
             . '<service id="debug.event_dispatcher" class="Dispatcher">' . $listener('Core\Event\Loaded', 'first', -5)
-            . $listener('Core\Event\Loaded', 'second', 10) . $listener('Core\Event\Named', 'first', 0) . $listener('foo.written', 'written', 0) . '</service>');
+            . $listener('Core\Event\Loaded', 'second', 10) . $listener('Core\Event\Named', 'first', 0) . $listener('foo.written', 'written', 0)
+            . $listener('foo.written', 'second', 0) . '</service>');
     }
 
     private function container(string $services): void
