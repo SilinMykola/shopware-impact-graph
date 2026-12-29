@@ -16,6 +16,10 @@ final class Container
     public readonly array $chains;
     /** @var list<array{event: string, service: string, method: string, priority: int}> in the order in which they run */
     public readonly array $listeners;
+    /** @var list<array{message: string, service: string, method: string}> */
+    public readonly array $handlers;
+    /** @var array<string, string> name of a console command => service */
+    public readonly array $commands;
     /** @var array<string, string> */
     private array $aliases = [];
 
@@ -27,7 +31,7 @@ final class Container
         if ($xml === '' || !@$document->loadXML($xml, LIBXML_NONET)) {
             throw new \RuntimeException('invalid XML');
         }
-        $classes = $arguments = $inner = $decorated = $listeners = [];
+        $classes = $arguments = $inner = $decorated = $listeners = $handled = $wrapped = $commands = $code = [];
         foreach ($document->getElementsByTagNameNS(self::XMLNS, 'service') as $service) {
             $id = self::id($service);
             if ($service->hasAttribute('alias')) {
@@ -35,12 +39,31 @@ final class Container
                 continue;
             }
             $classes[$id] = $service->getAttribute('class');
+            $values = array_values(array_filter(self::elements($service), static fn($child) => $child->localName === 'argument'));
+            if ($classes[$id] === 'Symfony\Component\Messenger\Handler\HandlersLocator') {
+                foreach (self::elements($values[0]) as $message) {
+                    foreach (self::elements($message) as $handler) {
+                        $handled[] = [$message->getAttribute('key'), self::id($handler)];
+                    }
+                }
+            } elseif (str_starts_with($id, '.messenger.method_on_object_wrapper.')) {
+                [$handler, $method] = self::elements($values[0]);
+                $wrapped[$id] = [self::id($handler), $method->textContent];
+            } elseif ($classes[$id] === 'Symfony\Component\Console\CommandLoader\ContainerCommandLoader') {
+                foreach (self::elements($values[1]) as $command) {
+                    $commands[$command->getAttribute('key')] = $command->textContent;
+                }
+            }
             foreach ($service->childNodes as $child) {
                 if ($child->localName === 'argument' && $child->getAttribute('type') === 'service') {
                     $arguments[$id][] = self::id($child);
                 } elseif ($child->localName === 'tag' && $child->getAttribute('name') === 'container.decorator') {
                     $inner[$id] = $child->getAttribute('inner');
                     $decorated[$child->getAttribute('id')] = true;
+                } elseif ($child->localName === 'call' && $child->getAttribute('method') === 'setCode'
+                    && $classes[$id] === 'Symfony\Component\Console\Command\Command') {
+                    // Symfony wraps a command that does not extend its class.
+                    $code[$id] = self::id(self::elements($child)[0]);
                 } elseif ($child->localName === 'call' && $child->getAttribute('method') === 'addListener') {
                     [$event, $callback, $priority] = self::elements($child) + [null, null, null];
                     [$listener, $method] = $callback?->getAttribute('type') === 'collection' ? self::elements($callback) + [null, null] : [$callback, null];
@@ -65,6 +88,15 @@ final class Container
         }
         $this->chains = $chains;
         usort($listeners, static fn($a, $b) => $b['priority'] <=> $a['priority']);
+        $this->commands = array_map(fn($id) => $this->resolve($code[$this->resolve($id)] ?? $id), $commands);
+        $handlers = [];
+        foreach ($handled as [$message, $descriptor]) {
+            $service = $this->arguments[$this->resolve($descriptor)][0] ?? '';
+            // Symfony wraps a handler with a method other than __invoke.
+            [$service, $method] = $wrapped[$service] ?? [$service, '__invoke'];
+            $handlers[] = ['message' => $message, 'service' => $this->resolve($service), 'method' => $method];
+        }
+        $this->handlers = $handlers;
         $this->listeners = array_map(fn($listener) => ['service' => $this->resolve($listener['service'])] + $listener, $listeners);
     }
 

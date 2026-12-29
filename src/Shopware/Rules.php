@@ -5,10 +5,20 @@ namespace ImpactGraph\Shopware;
 
 use ImpactGraph\{ClassInfo, ClassRepository, Graph, TypeResolver};
 
-/** Decorators and event listeners, from the compiled container. */
+/** Decorators, event listeners, message handlers and console commands from the compiled container, and routes. */
 final class Rules extends \ImpactGraph\Rules
 {
+    private const FROM_CONTAINER = 'Decorators, event listeners, message handlers and console commands';
+    /** The method of the base class runs for every message. The one that it calls is of one handler. */
+    private const HANDLERS = [
+        self::TASKS . 'Handler' => 'run',
+        // Before Shopware 6.5.
+        'Shopware\Core\Framework\MessageQueue\Handler\AbstractMessageHandler' => 'handle',
+    ];
+    private const TASKS = 'Shopware\Core\Framework\MessageQueue\ScheduledTask\ScheduledTask';
+
     private readonly TypeResolver $types;
+    private readonly Routes $routes;
     private readonly Constants $constants;
     private ?Container $container = null;
     /** @var array<string, string> */
@@ -21,11 +31,11 @@ final class Rules extends \ImpactGraph\Rules
     {
         parent::__construct($shopware, $classes, $graph);
         $this->types = new TypeResolver($classes);
+        $this->routes = new Routes();
         $this->constants = new Constants($classes);
-        $graph->warnings[] = 'Routes of Shopware are not shown yet.';
         $files = $shopware->containers();
         if (!$files) {
-            $graph->warnings[] = 'Decorators and event listeners are not shown: var/cache has no container of the debug mode. '
+            $graph->warnings[] = self::FROM_CONTAINER . ' are not shown: var/cache has no container of the debug mode. '
                 . 'This command creates it: APP_ENV=dev APP_DEBUG=1 bin/console cache:clear';
             return;
         }
@@ -37,10 +47,10 @@ final class Rules extends \ImpactGraph\Rules
             return;
         }
         if (count($files) > 1) {
-            $graph->warnings[] = "Decorators and event listeners come from $name, the newest container of " . count($files) . '.';
+            $graph->warnings[] = self::FROM_CONTAINER . " come from $name, the newest container of " . count($files) . '.';
         }
         if ($newer = $shopware->newerServiceFile((int)filemtime($files[0]), $this->container->classes)) {
-            $graph->warnings[] = "$newer is newer than the container of Shopware. Decorators and event listeners can be outdated.";
+            $graph->warnings[] = "$newer is newer than the container of Shopware. " . self::FROM_CONTAINER . ' can be outdated.';
         }
         $this->warnAboutInactivePlugins($changes);
     }
@@ -138,7 +148,25 @@ final class Rules extends \ImpactGraph\Rules
 
     protected function entryPoints(string $class, string $method): array
     {
-        return [];
+        $declaring = $this->classes->declaring($class, $method);
+        $entry = array_map(static fn($route) => "route: $route", $declaring ? $this->routes->of($declaring, $method) : []);
+        foreach ($this->container->handlers ?? [] as ['message' => $message, 'service' => $service, 'method' => $runs]) {
+            foreach ($runs === '__invoke' ? self::HANDLERS : [] as $base => $called) {
+                if ($this->classes->isA($this->container->classes[$service] ?? '', $base)) {
+                    $runs = $called;
+                    break;
+                }
+            }
+            if (strcasecmp($runs, $method) === 0 && $declaring && $this->runs($service, $declaring->name, $method)) {
+                $entry[] = ($this->classes->isA($message, self::TASKS) ? 'scheduled task: ' : 'message: ') . $message;
+            }
+        }
+        foreach (in_array(strtolower($method), ['execute', '__invoke'], true) && $declaring ? $this->container->commands ?? [] : [] as $name => $service) {
+            if ($this->runs($service, $declaring->name, $method)) {
+                $entry[] = "command: $name";
+            }
+        }
+        return $entry;
     }
 
     protected function kind(string $class, string $method): string
@@ -234,7 +262,7 @@ final class Rules extends \ImpactGraph\Rules
         foreach (array_keys($plugins) as $plugin) {
             if (!$this->shopware->isActive($this->shopware->root . "/$plugin", $this->container->classes)) {
                 $this->graph->warnings[] = "The plugin $plugin has no service in the container, so it is not active. "
-                    . 'Its decorators and event listeners are not shown.';
+                    . 'Its ' . lcfirst(self::FROM_CONTAINER) . ' are not shown.';
             }
         }
     }

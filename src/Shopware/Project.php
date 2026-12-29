@@ -118,7 +118,17 @@ final class Project extends \ImpactGraph\Project
 
     public function testCommand(string $file): array
     {
-        return ['phpunit', null];
+        for ($directory = dirname($file); ; $directory = dirname($directory)) {
+            foreach (['phpunit.xml', 'phpunit.xml.dist'] as $name) {
+                $config = $directory === '.' ? $name : "$directory/$name";
+                if (is_file("$this->root/$config")) {
+                    return ['phpunit', 'vendor/bin/phpunit -c ' . escapeshellarg($config) . ' ' . escapeshellarg($file)];
+                }
+            }
+            if ($directory === dirname($directory)) {
+                return ['phpunit', null];
+            }
+        }
     }
 
     private static function isServiceFile(string $path): bool

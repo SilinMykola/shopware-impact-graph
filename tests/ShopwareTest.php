@@ -171,6 +171,98 @@ final class ShopwareTest extends TestCase
         self::assertStringContainsString("## Changed files that are not followed\n- $plugin/DependencyInjection/Pass.php: service", (new TextRenderer())->render($graph));
     }
 
+    public function testRoutesAreWaysIntoTheCode(): void
+    {
+        $this->write('src/Controller.php', <<<'PHP'
+            <?php
+            namespace App; use Shopware\Core\Content\Foo; use Symfony\Component\HttpFoundation\Request; use Symfony\Component\Routing\Attribute\Route;
+            #[Route(path: 'api/', defaults: ['_routeScope' => ['api']])]
+            class Controller { public function __construct(private Foo $foo) {}
+                #[Other('/other')] #[Route(path: 'one', name: 'a.one', methods: ['GET', Request::METHOD_POST])]
+                public function one() { $this->foo->load(); }
+                #[Route('two/{id}', name: 'a.two')] #[Route(['de' => 'zwei', 'en' => 'deux'], methods: 'PUT')]
+                public function two() { $this->foo->load(); }
+                public function none() { $this->foo->load(); }
+            }
+            PHP);
+        $this->write('src/Old.php', <<<'PHP'
+            <?php
+            namespace App; use Shopware\Core\Content\Foo; use Symfony\Component\Routing\Annotation\Route;
+            /** @RouteScope(scopes={"store-api"}) */
+            class Old { public function __construct(private Foo $foo) {}
+                /**
+                 * @OA\Post(path="/wrong")
+                 * @Route("/store-api/{id}", name="old.load", requirements={"id"="(a|b)"},
+                 *     methods={"GET", "POST"})
+                 */
+                public function load() { $this->foo->load(); }
+                /** @Route(name="old.named", path="/named") */
+                public function named() { $this->foo->load(); }
+            }
+            /** @Route("/prefix", defaults={"a"="b"}) */
+            class Prefixed { public function __construct(private Foo $foo) {}
+                /** @Route("/below") */
+                public function below() { $this->foo->load(); }
+            }
+            PHP);
+        $this->write('src/Other.php', <<<'PHP'
+            <?php
+            namespace App; use Shopware\Core\Content\Foo; use Symfony\Component\Routing\Attribute\Route as Endpoint;
+            #[Endpoint('/ping', methods: ['GET'])]
+            class Invokable { public function __construct(private Foo $foo) {}
+                public function __invoke() { $this->foo->load(); }
+                public function none() { $this->foo->load(); }
+            }
+            #[Endpoint('/items', methods: ['GET'])]
+            class Items { public function __construct(private Foo $foo) {}
+                #[Endpoint(name: 'items')]
+                public function all() { $this->foo->load(); }
+                #[Endpoint(null)]
+                public function same() { $this->foo->load(); }
+                #[Endpoint('/new', null, [], [], [], null, ['POST'])]
+                public function add() { $this->foo->load(); }
+                #[Endpoint(self::PATH)]
+                public function unknown() { $this->foo->load(); }
+                public function __invoke() { $this->foo->load(); }
+            }
+            PHP);
+        $graph = $this->analyzer()->symbol(self::LOAD, 1);
+
+        self::assertSame(['route: GET /ping'], $graph->nodes['App\Invokable::__invoke']['entry']);
+        self::assertSame([], $graph->nodes['App\Invokable::none']['entry']);
+        self::assertSame(['route: GET /items'], $graph->nodes['App\Items::all']['entry']);
+        self::assertSame(['route: GET /items'], $graph->nodes['App\Items::same']['entry']);
+        self::assertSame(['route: GET|POST /items/new'], $graph->nodes['App\Items::add']['entry']);
+        self::assertSame([], $graph->nodes['App\Items::unknown']['entry']);
+        // Only a class without other routes gives its own route to __invoke.
+        self::assertSame([], $graph->nodes['App\Items::__invoke']['entry']);
+        self::assertSame(['route: GET|POST /api/one'], $graph->nodes['App\Controller::one']['entry']);
+        self::assertSame(['route: /api/two/{id}', 'route: PUT /api/zwei', 'route: PUT /api/deux'], $graph->nodes['App\Controller::two']['entry']);
+        self::assertSame([], $graph->nodes['App\Controller::none']['entry']);
+        self::assertSame(['route: GET|POST /store-api/{id}'], $graph->nodes['App\Old::load']['entry']);
+        self::assertSame(['route: /named'], $graph->nodes['App\Old::named']['entry']);
+        self::assertSame(['route: /prefix/below'], $graph->nodes['App\Prefixed::below']['entry']);
+        self::assertContains(['label' => 'route: GET|POST /api/one', 'node' => 'App\Controller::one'], $graph->check['entryPoints']);
+    }
+
+    public function testTestsWithTheNearestConfiguration(): void
+    {
+        $plugin = 'custom/plugins/AcmePlugin';
+        $shop = new Shopware($this->root);
+        self::assertSame(['phpunit', null], $shop->testCommand("$plugin/tests/Unit/FooTest.php"));
+
+        $this->write('phpunit.xml.dist', '');
+        self::assertSame(['phpunit', "vendor/bin/phpunit -c 'phpunit.xml.dist' '$plugin/tests/Unit/FooTest.php'"], $shop->testCommand("$plugin/tests/Unit/FooTest.php"));
+        $this->write("$plugin/phpunit.xml.dist", '');
+        self::assertSame(['phpunit', "vendor/bin/phpunit -c '$plugin/phpunit.xml.dist' '$plugin/tests/Unit/FooTest.php'"], $shop->testCommand("$plugin/tests/Unit/FooTest.php"));
+        $this->write("$plugin/phpunit.xml", '');
+        self::assertSame(['phpunit', "vendor/bin/phpunit -c '$plugin/phpunit.xml' '$plugin/tests/Unit/FooTest.php'"], $shop->testCommand("$plugin/tests/Unit/FooTest.php"));
+
+        $report = (new TextRenderer())->render($this->analyzer()->symbol(self::LOAD, 1));
+        self::assertStringContainsString("Tests that reach it, to run from the root of the project:\n- phpunit: vendor/bin/phpunit -c 'phpunit.xml.dist' 'vendor/shopware/core/Test/FooTest.php'\n", $report);
+        self::assertStringNotContainsString('Magento', $report);
+    }
+
     public function testCommandsThatDoNotSupportShopwareSaySo(): void
     {
         foreach (['project' => 'project', 'module Acme' => 'module', 'pr 1' => 'pr', 'diff HEAD --coverage=x' => '--coverage'] as $arguments => $name) {
@@ -183,7 +275,6 @@ final class ShopwareTest extends TestCase
         [$code, $output] = $this->command('symbol ' . escapeshellarg(self::LOAD));
         self::assertSame(0, $code);
         self::assertStringContainsString('called by App\Caller::run (src/Caller.php:3)', $output);
-        self::assertStringContainsString('Routes of Shopware are not shown yet.', $output);
     }
 
     public function testTheShopIsOnlyRead(): void
