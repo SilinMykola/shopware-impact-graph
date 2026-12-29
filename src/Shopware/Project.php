@@ -78,16 +78,24 @@ final class Project extends \ImpactGraph\Project
         return $files;
     }
 
-    /** A file that can change the services and is newer than the container. */
-    public function newerServiceFile(int $time): ?string
+    /**
+     * A file that can change the services and is newer than the container.
+     *
+     * @param array<string> $classes classes of the services in the container
+     */
+    public function newerServiceFile(int $time, array $classes): ?string
     {
-        $directories = array_filter(array_map('realpath', [...$this->plugins, "$this->root/src", "$this->root/config"]));
+        $plugins = array_filter($this->plugins, fn($plugin) => $this->isActive($plugin, $classes));
+        $directories = array_filter(array_map('realpath', [...$plugins, "$this->root/src", "$this->root/config"]));
         $files = $this->filesIn($directories, ['php', 'xml', 'yaml', 'yml'], ['node_modules', '.git', 'vendor']);
         foreach (["$this->root/composer.lock", ...$files] as $file) {
             if (!is_file($file) || filemtime($file) <= $time) {
                 continue;
             }
             $path = $this->relative($file);
+            if (self::isTest($path)) {
+                continue;
+            }
             if ($path === 'composer.lock' || self::isServiceFile($path) || (str_ends_with($file, '.php')
                 && preg_match('/function\s+getSubscribedEvents\b|#\[\s*\\\\?(\w+\\\\)*As[A-Z]/', (string)file_get_contents($file)))
             ) {
@@ -97,10 +105,15 @@ final class Project extends \ImpactGraph\Project
         return null;
     }
 
-    /** @return list<string> */
-    public function namespacesOf(string $plugin): array
+    /**
+     * Shopware makes a service of the main class of every active plugin.
+     *
+     * @param array<string> $classes classes of the services in the container
+     */
+    public function isActive(string $plugin, array $classes): bool
     {
-        return array_keys($this->json("$this->root/$plugin/composer.json")['autoload']['psr-4'] ?? []);
+        $namespaces = array_keys($this->json("$plugin/composer.json")['autoload']['psr-4'] ?? []);
+        return (bool)array_filter($classes, static fn($class) => array_filter($namespaces, static fn($n) => str_starts_with($class, $n)));
     }
 
     public function testCommand(string $file): array
