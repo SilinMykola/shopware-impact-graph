@@ -58,7 +58,9 @@ final class Container
                 if ($child->localName === 'argument' && $child->getAttribute('type') === 'service') {
                     $arguments[$id][] = self::id($child);
                 } elseif ($child->localName === 'tag' && $child->getAttribute('name') === 'container.decorator') {
-                    $inner[$id] = $child->getAttribute('inner');
+                    if ($child->getAttribute('inner')) {
+                        $inner[$id] = $child->getAttribute('inner');
+                    }
                     $decorated[$child->getAttribute('id')] = true;
                 } elseif ($child->localName === 'call' && $child->getAttribute('method') === 'setCode'
                     && $classes[$id] === 'Symfony\Component\Console\Command\Command') {
@@ -81,12 +83,7 @@ final class Container
         // The tag of the last decorator names the innermost service, so it does not show the decorators between them.
         $inner = $this->wrappedServices() + $inner;
         foreach (array_keys($decorated + $this->decoratedByName($inner, array_map($this->resolve(...), array_keys($decorated)))) as $id) {
-            $service = $this->resolve($id);
-            while (isset($inner[$service]) && !in_array($service, $chains[$id] ?? [], true)) {
-                $chains[$id][] = $service;
-                $service = $this->resolve($inner[$service]);
-            }
-            $chains[$id][] = $service;
+            $chains[$id] = $this->chain($this->resolve($id), $inner);
         }
         $this->chains = $chains;
         usort($listeners, static fn($a, $b) => $b['priority'] <=> $a['priority']);
@@ -135,12 +132,25 @@ final class Container
         }
         $decorated = [];
         foreach (array_diff(array_keys($inner), array_map($this->resolve(...), $inner), $tagged) as $last) {
-            for ($service = $last; isset($inner[$service]); $service = $this->resolve($inner[$service]));
+            $chain = $this->chain($last, $inner);
+            $class = $this->classes[end($chain)] ?? '';
             // Several names can lead to the decorator. In Shopware the decorated service is named after its class.
             $candidates = $names[$last] ?? [$last];
-            $decorated[in_array($this->classes[$service], $candidates, true) ? $this->classes[$service] : $candidates[0]] = true;
+            $decorated[in_array($class, $candidates, true) ? $class : $candidates[0]] = true;
         }
         return $decorated;
+    }
+
+    /**
+     * @param array<string, string> $inner
+     * @return list<string>
+     */
+    private function chain(string $service, array $inner): array
+    {
+        for ($chain = []; $service !== null && !in_array($service, $chain, true); $service = isset($inner[$service]) ? $this->resolve($inner[$service]) : null) {
+            $chain[] = $service;
+        }
+        return $chain;
     }
 
     private function resolve(string $id): string

@@ -66,7 +66,7 @@ final class ShopwareContainerTest extends TestCase
     }
 
     /**
-     * As Symfony 6 and 7 write it: the decorated name is an alias of the last decorator, every ".inner" is the next one.
+     * As Symfony 6.4 and 7 write it: the decorated name is an alias of the last decorator, every ".inner" is the next one.
      * Only the last decorator has a tag, and this tag names the service inside all decorators.
      */
     private const DECORATED = <<<'XML'
@@ -93,6 +93,20 @@ final class ShopwareContainerTest extends TestCase
         self::assertSame(['cached', 'foo'], array_keys((new Container("$this->root/" . self::CONTAINER))->chains));
         self::assertSame(['Core\CachedFoo::load' => 'decorator of cached', 'Acme\OuterFoo::load' => 'decorator of foo'],
             $this->notes($this->analyzer()->symbol('Core\Foo::load', 1), 'Core\Foo::load', 'decorated by'));
+    }
+
+    public function testDecoratorsThatCannotBeFollowed(): void
+    {
+        // The last releases of Symfony 5.4 and 6.3 write a tag without "inner".
+        $this->container('<service id="foo" alias="Outer"/><service id="Outer" class="Outer"><tag name="container.decorator" id="foo"/></service><service id="old_foo" class="Core\Foo"/>'
+            . '<service id="Root" class="Root"/><service id="A" class="A"/><service id="B" class="B"/>'
+            . '<service id="Root.inner" alias="A"/><service id="A.inner" alias="B"/><service id="B.inner" alias="A"/>');
+        set_time_limit(5);
+        try {
+            self::assertSame(['foo' => ['Outer'], 'Root' => ['Root', 'A', 'B']], (new Container("$this->root/" . self::CONTAINER))->chains);
+        } finally {
+            set_time_limit(0);
+        }
     }
 
     /** Shopware 6.4: Symfony 5.4 does not write the tag of decorators. */
