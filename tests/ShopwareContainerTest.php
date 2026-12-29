@@ -4,7 +4,7 @@ declare(strict_types=1);
 namespace ImpactGraph\Tests;
 
 use ImpactGraph\{Analyzer, Graph};
-use ImpactGraph\Shopware\Project;
+use ImpactGraph\Shopware\{Container, Project};
 use PHPUnit\Framework\TestCase;
 
 /** What the compiled container of Shopware adds to the graph. */
@@ -65,21 +65,64 @@ final class ShopwareContainerTest extends TestCase
         exec('rm -rf ' . escapeshellarg($this->root));
     }
 
-    /** As Symfony writes it: the decorated name is an alias of the last decorator, every ".inner" is the next one. */
+    /**
+     * As Symfony 6.4 and 7 write it: the decorated name is an alias of the last decorator, every ".inner" is the next one.
+     * Only the last decorator has a tag, and this tag names the service inside all decorators.
+     */
     private const DECORATED = <<<'XML'
         <service id="Core\Foo" alias="Acme\OuterFoo" public="true"/>
         <service id="Acme\OuterFoo" class="Acme\OuterFoo">
-          <tag name="container.decorator" id="Core\Foo" inner="Acme\OuterFoo.inner"/>
-          <argument type="service" id="Acme\OuterFoo.inner"/>
+          <tag name="container.decorator" id="Core\Foo" inner="Core\CachedFoo.inner"/>
+          <argument type="service" id="Core\CachedFoo"/>
         </service>
         <service id="Acme\OuterFoo.inner" alias="Core\CachedFoo"/>
         <service id="Core\CachedFoo" class="Core\CachedFoo">
-          <tag name="container.decorator" id="Core\Foo" inner="Core\CachedFoo.inner"/>
           <argument type="service" id="Core\CachedFoo.inner"/>
         </service>
         <service id="Core\CachedFoo.inner" class="Core\Foo"/>
         <service id="Core\Caller" class="Core\Caller"><argument type="service" id="Core\Foo"/></service>
         XML;
+
+    public function testDecoratorsWithAnotherInnerNameAndWithoutATag(): void
+    {
+        $this->container('<service id="Core\BarInterface" alias="Core\CachedFoo"/><service id="cached" alias="Core\CachedFoo"/><service id="Core\CachedFoo" class="Core\CachedFoo">'
+            . '<tag name="container.decorator" id="cached" inner="old_foo"/></service><service id="old_foo" class="Core\Foo"/>'
+            // Symfony writes no tag if the decorated name was an alias already.
+            . '<service id="foo" alias="Acme\OuterFoo"/><service id="Acme\OuterFoo" class="Acme\OuterFoo"/><service id="Acme\OuterFoo.inner" class="Core\Foo"/>');
+
+        self::assertSame(['cached', 'foo'], array_keys((new Container("$this->root/" . self::CONTAINER))->chains));
+        self::assertSame(['Core\CachedFoo::load' => 'decorator of cached', 'Acme\OuterFoo::load' => 'decorator of foo'],
+            $this->notes($this->analyzer()->symbol('Core\Foo::load', 1), 'Core\Foo::load', 'decorated by'));
+    }
+
+    public function testDecoratorsThatCannotBeFollowed(): void
+    {
+        // The last releases of Symfony 5.4 and 6.3 write a tag without "inner".
+        $this->container('<service id="foo" alias="Outer"/><service id="Outer" class="Outer"><tag name="container.decorator" id="foo"/></service><service id="old_foo" class="Core\Foo"/>'
+            . '<service id="Root" class="Root"/><service id="A" class="A"/><service id="B" class="B"/>'
+            . '<service id="Root.inner" alias="A"/><service id="A.inner" alias="B"/><service id="B.inner" alias="A"/>');
+        set_time_limit(5);
+        try {
+            self::assertSame(['foo' => ['Outer'], 'Root' => ['Root', 'A', 'B']], (new Container("$this->root/" . self::CONTAINER))->chains);
+        } finally {
+            set_time_limit(0);
+        }
+    }
+
+    /** Shopware 6.4: Symfony 5.4 does not write the tag of decorators. */
+    public function testDecoratorsWithoutTheirTag(): void
+    {
+        $this->container('<service id="Core\BarInterface" alias="Acme\OuterFoo"/>' . preg_replace('/<tag name="container.decorator"[^>]*>/', '', self::DECORATED)
+            . '<service id="foo.repository" class="Core\CachedFoo"/><service id="foo.repository.inner" class="Core\Repository"/><service id=".gone.inner" class="Core\Foo"/>');
+        $this->write('vendor/shopware/core/Repository.php', '<?php namespace Core; class Repository { public function load() {} }');
+
+        $this->testDecoratorsOfAChangedMethodInTheOrderInWhichTheyRun();
+        $graph = $this->analyzer()->symbol('Core\Repository::load', 1);
+        self::assertSame(['foo.repository', 'Core\Foo'], array_keys((new Container("$this->root/" . self::CONTAINER))->chains));
+        self::assertSame(['Core\CachedFoo::load' => 'decorator of foo.repository'], $this->notes($graph, 'Core\Repository::load', 'decorated by'));
+        $graph = $this->analyzer()->symbol('Acme\OuterFoo::load', 1);
+        self::assertSame(['Core\Foo::load' => 'decorator of Core\Foo'], $this->notes($graph, 'Acme\OuterFoo::load', 'changes result of'));
+    }
 
     public function testDecoratorsOfAChangedMethodInTheOrderInWhichTheyRun(): void
     {
