@@ -8,7 +8,7 @@ use PhpParser\{ConstExprEvaluationException, ConstExprEvaluator, Node, NodeFinde
 use PhpParser\Node\Expr;
 use PhpParser\NodeVisitor\NameResolver;
 
-/** Texts in class constants, without running the class. They are names of events. */
+/** Texts in class constants, without running the class. They are names of events and paths of routes. */
 final class Constants
 {
     /** @var array<string, array<string, Expr>> class => constant => value */
@@ -27,20 +27,16 @@ final class Constants
         foreach ($this->classes->lineage($class) as $ancestor) {
             $value = $this->of($ancestor)[$name] ?? null;
             if ($value) {
-                try {
-                    $text = $this->evaluator($ancestor)->evaluateSilently($value);
-                } catch (ConstExprEvaluationException) {
-                    return false;
-                }
-                return is_string($text) ? $text : false;
+                return $this->evaluate($value, $ancestor);
             }
         }
         return false;
     }
 
-    private function evaluator(string $class): ConstExprEvaluator
+    /** @return string|false text of an expression in the code of a class, false if it is not known or not a text */
+    public function evaluate(Expr $expression, string $class): string|false
     {
-        return new ConstExprEvaluator(function (Expr $value) use ($class): string {
+        $evaluator = new ConstExprEvaluator(function (Expr $value) use ($class): string {
             if ($value instanceof Expr\ClassConstFetch && $value->class instanceof Node\Name && $value->name instanceof Node\Identifier) {
                 $text = $this->text($value->class->toLowerString() === 'self' ? $class : $value->class->toString(), $value->name->name);
                 if ($text !== false) {
@@ -49,6 +45,12 @@ final class Constants
             }
             throw new ConstExprEvaluationException('not a text');
         });
+        try {
+            $text = $evaluator->evaluateSilently($expression);
+        } catch (ConstExprEvaluationException) {
+            return false;
+        }
+        return is_string($text) ? $text : false;
     }
 
     /** @return array<string, Expr> */

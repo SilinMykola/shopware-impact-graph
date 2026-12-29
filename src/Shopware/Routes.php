@@ -14,6 +14,10 @@ final class Routes
     /** @var array<string, array<string, list<string>>> file => method => routes */
     private array $byFile = [];
 
+    public function __construct(private readonly Constants $constants)
+    {
+    }
+
     /** @return list<string> HTTP methods and path */
     public function of(ClassInfo $class, string $method): array
     {
@@ -34,11 +38,12 @@ final class Routes
         $ast = (new NodeTraverser(new NameResolver()))->traverse($ast);
         $result = [];
         foreach ((new NodeFinder())->findInstanceOf($ast, Node\Stmt\ClassLike::class) as $class) {
-            $own = $this->routes($class);
+            $name = (string)$class->namespacedName;
+            $own = $this->routes($class, $name);
             [$verbs, $prefix] = $own[0] ?? [[], ''];
             $routes = [];
             foreach ($class->getMethods() as $method) {
-                foreach ($this->routes($method) as [$more, $path]) {
+                foreach ($this->routes($method, $name) as [$more, $path]) {
                     $routes[] = [$method->name->name, [...$verbs, ...$more], $prefix . $path];
                 }
             }
@@ -46,14 +51,14 @@ final class Routes
                 $routes = array_map(static fn($route) => ['__invoke', ...$route], $own);
             }
             foreach ($routes as [$method, $verbs, $path]) {
-                $result[strtolower("$class->namespacedName::$method")][] = ltrim(implode('|', array_unique($verbs)) . ' /' . ltrim($path, '/'));
+                $result[strtolower("$name::$method")][] = ltrim(implode('|', array_unique($verbs)) . ' /' . ltrim($path, '/'));
             }
         }
         return $result;
     }
 
     /** @return list<array{list<string>, string}> HTTP methods and path, which is empty if it is not given */
-    private function routes(Node\Stmt\ClassLike|Node\Stmt\ClassMethod $node): array
+    private function routes(Node\Stmt\ClassLike|Node\Stmt\ClassMethod $node, string $class): array
     {
         $routes = [];
         foreach ($node->attrGroups as $group) {
@@ -61,7 +66,7 @@ final class Routes
                 if (preg_match('/^Symfony\\\\Component\\\\Routing\\\\(Attribute|Annotation)\\\\Route$/', $attribute->name->toString())) {
                     $arguments = [];
                     foreach ($attribute->args as $i => $argument) {
-                        $arguments[$argument->name?->name ?? $i] = $this->strings($argument->value);
+                        $arguments[$argument->name?->name ?? $i] = $this->strings($argument->value, $class);
                     }
                     foreach ($arguments['path'] ?? $arguments[0] ?? [''] as $path) {
                         $routes[] = [$arguments['methods'] ?? $arguments[6] ?? [], $path];
@@ -81,15 +86,14 @@ final class Routes
     }
 
     /** @return list<string> a text or a list of texts; Request::METHOD_GET is GET, null is an empty text */
-    private function strings(Expr $value): array
+    private function strings(Expr $value, string $class): array
     {
         return match (true) {
-            $value instanceof Node\Scalar\String_ => [$value->value],
             $value instanceof Expr\ConstFetch && $value->name->toLowerString() === 'null' => [''],
             $value instanceof Expr\ClassConstFetch && $value->name instanceof Node\Identifier
                 && str_starts_with($value->name->name, 'METHOD_') => [substr($value->name->name, strlen('METHOD_'))],
-            $value instanceof Expr\Array_ => array_merge(...array_map(fn($item) => $this->strings($item->value), $value->items)),
-            default => [],
+            $value instanceof Expr\Array_ => array_merge(...array_map(fn($item) => $this->strings($item->value, $class), $value->items)),
+            default => array_values(array_filter([$this->constants->evaluate($value, $class)], is_string(...))),
         };
     }
 }
