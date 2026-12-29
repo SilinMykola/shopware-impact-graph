@@ -171,6 +171,29 @@ final class ShopwareTest extends TestCase
         self::assertStringContainsString("## Changed files that are not followed\n- $plugin/DependencyInjection/Pass.php: service", (new TextRenderer())->render($graph));
     }
 
+    public function testARouteWithAPathFromConstants(): void
+    {
+        $this->write('src/Paths.php', "<?php namespace App; class Paths { public const PREVIEW = self::BLOG . 'preview/'; private const BLOG = '/blog/'; }");
+        $this->write('src/Constant.php', <<<'PHP'
+            <?php
+            namespace App; use Shopware\Core\Content\Foo; use Symfony\Component\Routing\Attribute\Route;
+            #[Route(self::PREFIX, methods: ['GET'])]
+            class Constant { private const PREFIX = '/shop'; public function __construct(private Foo $foo) {}
+                #[Route(path: Paths::PREVIEW . '{id}')]
+                public function preview() { $this->foo->load(); }
+                #[Route(['de' => self::PREFIX, 'en' => '/en'])]
+                public function both() { $this->foo->load(); }
+                #[Route(Paths::MISSING)]
+                public function missing() { $this->foo->load(); }
+            }
+            PHP);
+        $nodes = $this->analyzer()->symbol(self::LOAD, 1)->nodes;
+
+        self::assertSame(['route: GET /shop/blog/preview/{id}'], $nodes['App\Constant::preview']['entry']);
+        self::assertSame(['route: GET /shop/shop', 'route: GET /shop/en'], $nodes['App\Constant::both']['entry']);
+        self::assertSame([], $nodes['App\Constant::missing']['entry']);
+    }
+
     public function testRoutesAreWaysIntoTheCode(): void
     {
         $this->write('src/Controller.php', <<<'PHP'

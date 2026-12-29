@@ -31,8 +31,8 @@ final class Rules extends \ImpactGraph\Rules
     {
         parent::__construct($shopware, $classes, $graph);
         $this->types = new TypeResolver($classes);
-        $this->routes = new Routes();
         $this->constants = new Constants($classes);
+        $this->routes = new Routes($this->constants);
         $files = $shopware->containers();
         if (!$files) {
             $graph->warnings[] = self::FROM_CONTAINER . ' are not shown: var/cache has no container of the debug mode. '
