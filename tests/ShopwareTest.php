@@ -205,8 +205,37 @@ final class ShopwareTest extends TestCase
                 public function below() { $this->foo->load(); }
             }
             PHP);
+        $this->write('src/Other.php', <<<'PHP'
+            <?php
+            namespace App; use Shopware\Core\Content\Foo; use Symfony\Component\Routing\Attribute\Route as Endpoint;
+            #[Endpoint('/ping', methods: ['GET'])]
+            class Invokable { public function __construct(private Foo $foo) {}
+                public function __invoke() { $this->foo->load(); }
+                public function none() { $this->foo->load(); }
+            }
+            #[Endpoint('/items', methods: ['GET'])]
+            class Items { public function __construct(private Foo $foo) {}
+                #[Endpoint(name: 'items')]
+                public function all() { $this->foo->load(); }
+                #[Endpoint(null)]
+                public function same() { $this->foo->load(); }
+                #[Endpoint('/new', null, [], [], [], null, ['POST'])]
+                public function add() { $this->foo->load(); }
+                #[Endpoint(self::PATH)]
+                public function unknown() { $this->foo->load(); }
+                public function __invoke() { $this->foo->load(); }
+            }
+            PHP);
         $graph = $this->analyzer()->symbol(self::LOAD, 1);
 
+        self::assertSame(['route: GET /ping'], $graph->nodes['App\Invokable::__invoke']['entry']);
+        self::assertSame([], $graph->nodes['App\Invokable::none']['entry']);
+        self::assertSame(['route: GET /items'], $graph->nodes['App\Items::all']['entry']);
+        self::assertSame(['route: GET /items'], $graph->nodes['App\Items::same']['entry']);
+        self::assertSame(['route: GET|POST /items/new'], $graph->nodes['App\Items::add']['entry']);
+        self::assertSame([], $graph->nodes['App\Items::unknown']['entry']);
+        // Only a class without other routes gives its own route to __invoke.
+        self::assertSame([], $graph->nodes['App\Items::__invoke']['entry']);
         self::assertSame(['route: GET|POST /api/one'], $graph->nodes['App\Controller::one']['entry']);
         self::assertSame(['route: /api/two/{id}', 'route: PUT /api/zwei', 'route: PUT /api/deux'], $graph->nodes['App\Controller::two']['entry']);
         self::assertSame([], $graph->nodes['App\Controller::none']['entry']);

@@ -238,7 +238,7 @@ final class ShopwareContainerTest extends TestCase
             'app/Clean.php' => "<?php namespace App; class Clean extends \\$task\\ScheduledTask {}",
             'app/CleanHandler.php' => "<?php namespace App; class CleanHandler extends \\$task\\ScheduledTaskHandler { public function run() {} }",
             'app/OldHandler.php' => "<?php namespace App; class OldHandler extends \\$old\\AbstractMessageHandler { public function handle(\$message) {} }",
-            'app/Handler.php' => '<?php namespace App; class Handler { public function __invoke(Mail $mail) {} public function other(Sms $sms) {} public function helper() {} }',
+            'app/Handler.php' => '<?php namespace App; class Handler { public function __invoke(Mail $mail) {} public function other(Sms $sms) {} public function older(Fax $fax) {} public function helper() {} }',
             'app/Invokable.php' => '<?php namespace App; class Invokable { public function __invoke() {} }',
             'app/Wrapped.php' => '<?php namespace App; class Wrapped { public function __invoke() {} }',
             'app/Command.php' => '<?php namespace App; class Command { protected function execute() {} public function helper() {} }',
@@ -249,13 +249,17 @@ final class ShopwareContainerTest extends TestCase
         $service = static fn(string $class): string => "<service id=\"$class\" class=\"$class\"/>";
         $descriptor = static fn(string $id, string $service, string $options = ''): string => "<service id=\"$id\" class=\"Symfony\Component\Messenger\Handler\HandlerDescriptor\">"
             . "<argument type=\"service\" id=\"$service\"/><argument type=\"collection\">$options</argument></service>";
+        $wrapper = static fn(string $id, string $class, string $method): string => "<service id=\"$id\" class=\"$class\"><argument type=\"collection\">"
+            . "<argument type=\"service\" id=\"alias\"/><argument>$method</argument></argument><factory class=\"Closure\" method=\"fromCallable\"/></service>";
         $handled = static fn(string $message, string ...$ids): string => "<argument key=\"$message\" type=\"iterator\">"
             . implode('', array_map(static fn($id) => "<argument type=\"service\" id=\"$id\"/>", $ids)) . '</argument>';
         $this->container($service('App\CleanHandler') . $service('App\OldHandler') . $service('App\Handler') . $service('App\Command') . '<service id="alias" alias="App\Handler"/>'
             . $descriptor('d1', 'App\CleanHandler') . $descriptor('d2', 'App\OldHandler') . $descriptor('d3', 'alias')
-            . $descriptor('d4', 'App\Handler', '<argument key="method">other</argument><argument key="priority">1</argument>')
+            // Symfony wraps every method other than __invoke. Its class was "callable" before Symfony 6.
+            . $descriptor('d4', '.messenger.method_on_object_wrapper.a', '<argument key="method">other</argument>') . $wrapper('.messenger.method_on_object_wrapper.a', 'Closure', 'other')
+            . $descriptor('d5', '.messenger.method_on_object_wrapper.b', '<argument key="method">older</argument>') . $wrapper('.messenger.method_on_object_wrapper.b', 'callable', 'older')
             . '<service id="locator" class="Symfony\Component\Messenger\Handler\HandlersLocator"><argument type="collection">'
-            . $handled('App\Clean', 'd1') . $handled('App\Mail', 'd2', 'd3') . $handled('App\Sms', 'd4') . '</argument></service>'
+            . $handled('App\Clean', 'd1') . $handled('App\Mail', 'd2', 'd3') . $handled('App\Sms', 'd4') . $handled('App\Fax', 'd5') . '</argument></service>'
             . '<service id="console.command_loader" class="Symfony\Component\Console\CommandLoader\ContainerCommandLoader"><argument type="service" id="x"/>'
             . '<argument type="collection"><argument key="app:run">App\Command</argument><argument key="app:alias">App\Command</argument>'
             . '<argument key="app:invoke">App\Invokable</argument><argument key="app:wrapped">App\Wrapped.command</argument></argument></service>'
@@ -267,6 +271,7 @@ final class ShopwareContainerTest extends TestCase
         self::assertSame(['message: App\Mail'], $entries('App\OldHandler::handle'));
         self::assertSame(['message: App\Mail'], $entries('App\Handler::__invoke'));
         self::assertSame(['message: App\Sms'], $entries('App\Handler::other'));
+        self::assertSame(['message: App\Fax'], $entries('App\Handler::older'));
         self::assertSame(['command: app:run', 'command: app:alias'], $entries('App\Command::execute'));
         self::assertSame(['command: app:invoke'], $entries('App\Invokable::__invoke'));
         self::assertSame(['command: app:wrapped'], $entries('App\Wrapped::__invoke'));

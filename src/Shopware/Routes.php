@@ -23,7 +23,7 @@ final class Routes
 
     private function read(string $code): array
     {
-        if (!preg_match('/\bRoute\(/', $code)) {
+        if (!str_contains($code, 'Route')) {
             return [];
         }
         try {
@@ -34,17 +34,25 @@ final class Routes
         $ast = (new NodeTraverser(new NameResolver()))->traverse($ast);
         $result = [];
         foreach ((new NodeFinder())->findInstanceOf($ast, Node\Stmt\ClassLike::class) as $class) {
-            $prefix = $this->routes($class)[0][1] ?? '';
+            $own = $this->routes($class);
+            [$verbs, $prefix] = $own[0] ?? [[], ''];
+            $routes = [];
             foreach ($class->getMethods() as $method) {
-                foreach ($this->routes($method) as [$verbs, $path]) {
-                    $result[strtolower("$class->namespacedName::$method->name")][] = ltrim("$verbs /" . ltrim($prefix . $path, '/'));
+                foreach ($this->routes($method) as [$more, $path]) {
+                    $routes[] = [$method->name->name, [...$verbs, ...$more], $prefix . $path];
                 }
+            }
+            if (!$routes && $class->getMethod('__invoke')) {
+                $routes = array_map(static fn($route) => ['__invoke', ...$route], $own);
+            }
+            foreach ($routes as [$method, $verbs, $path]) {
+                $result[strtolower("$class->namespacedName::$method")][] = ltrim(implode('|', array_unique($verbs)) . ' /' . ltrim($path, '/'));
             }
         }
         return $result;
     }
 
-    /** @return list<array{string, string}> HTTP methods and path */
+    /** @return list<array{list<string>, string}> HTTP methods and path, which is empty if it is not given */
     private function routes(Node\Stmt\ClassLike|Node\Stmt\ClassMethod $node): array
     {
         $routes = [];
@@ -55,8 +63,8 @@ final class Routes
                     foreach ($attribute->args as $i => $argument) {
                         $arguments[$argument->name?->name ?? $i] = $this->strings($argument->value);
                     }
-                    foreach ($arguments['path'] ?? $arguments[0] ?? [] as $path) {
-                        $routes[] = [implode('|', $arguments['methods'] ?? []), $path];
+                    foreach ($arguments['path'] ?? $arguments[0] ?? [''] as $path) {
+                        $routes[] = [$arguments['methods'] ?? $arguments[6] ?? [], $path];
                     }
                 }
             }
@@ -64,20 +72,20 @@ final class Routes
         // Text in quotes and brackets can have a bracket that does not end the comment.
         preg_match_all('/@Route\(((?:[^()"]|"[^"]*")*)\)/', (string)$node->getDocComment()?->getText(), $comments);
         foreach ($comments[1] as $comment) {
-            if (preg_match('/^[\s*]*"([^"]*)"|\bpath\s*=\s*"([^"]*)"/', $comment, $path)) {
-                preg_match('/\bmethods\s*=\s*(\{[^}]*\}|"[^"]*")/', $comment, $methods);
-                preg_match_all('/\w+/', $methods[1] ?? '', $verbs);
-                $routes[] = [implode('|', $verbs[0]), $path[2] ?? $path[1]];
-            }
+            preg_match('/^[\s*]*"([^"]*)"|\bpath\s*=\s*"([^"]*)"/', $comment, $path);
+            preg_match('/\bmethods\s*=\s*(\{[^}]*\}|"[^"]*")/', $comment, $methods);
+            preg_match_all('/\w+/', $methods[1] ?? '', $verbs);
+            $routes[] = [$verbs[0], $path[2] ?? $path[1] ?? ''];
         }
         return $routes;
     }
 
-    /** @return list<string> a text or a list of texts; Request::METHOD_GET is GET */
+    /** @return list<string> a text or a list of texts; Request::METHOD_GET is GET, null is an empty text */
     private function strings(Expr $value): array
     {
         return match (true) {
             $value instanceof Node\Scalar\String_ => [$value->value],
+            $value instanceof Expr\ConstFetch && $value->name->toLowerString() === 'null' => [''],
             $value instanceof Expr\ClassConstFetch && $value->name instanceof Node\Identifier
                 && str_starts_with($value->name->name, 'METHOD_') => [substr($value->name->name, strlen('METHOD_'))],
             $value instanceof Expr\Array_ => array_merge(...array_map(fn($item) => $this->strings($item->value), $value->items)),

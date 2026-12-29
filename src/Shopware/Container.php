@@ -31,7 +31,7 @@ final class Container
         if ($xml === '' || !@$document->loadXML($xml, LIBXML_NONET)) {
             throw new \RuntimeException('invalid XML');
         }
-        $classes = $arguments = $inner = $decorated = $listeners = $handled = $methods = $commands = $code = [];
+        $classes = $arguments = $inner = $decorated = $listeners = $handled = $wrapped = $commands = $code = [];
         foreach ($document->getElementsByTagNameNS(self::XMLNS, 'service') as $service) {
             $id = self::id($service);
             if ($service->hasAttribute('alias')) {
@@ -46,12 +46,9 @@ final class Container
                         $handled[] = [$message->getAttribute('key'), self::id($handler)];
                     }
                 }
-            } elseif ($classes[$id] === 'Symfony\Component\Messenger\Handler\HandlerDescriptor') {
-                foreach (isset($values[1]) ? self::elements($values[1]) : [] as $option) {
-                    if ($option->getAttribute('key') === 'method') {
-                        $methods[$id] = $option->textContent;
-                    }
-                }
+            } elseif (str_starts_with($id, '.messenger.method_on_object_wrapper.')) {
+                [$handler, $method] = self::elements($values[0]);
+                $wrapped[$id] = [self::id($handler), $method->textContent];
             } elseif ($classes[$id] === 'Symfony\Component\Console\CommandLoader\ContainerCommandLoader') {
                 foreach (self::elements($values[1]) as $command) {
                     $commands[$command->getAttribute('key')] = $command->textContent;
@@ -92,8 +89,14 @@ final class Container
         $this->chains = $chains;
         usort($listeners, static fn($a, $b) => $b['priority'] <=> $a['priority']);
         $this->commands = array_map(fn($id) => $this->resolve($code[$this->resolve($id)] ?? $id), $commands);
-        $this->handlers = array_map(fn($handler) => ['message' => $handler[0], 'service' => $this->arguments[$this->resolve($handler[1])][0] ?? '',
-            'method' => $methods[$this->resolve($handler[1])] ?? '__invoke'], $handled);
+        $handlers = [];
+        foreach ($handled as [$message, $descriptor]) {
+            $service = $this->arguments[$this->resolve($descriptor)][0] ?? '';
+            // Symfony wraps a handler with a method other than __invoke.
+            [$service, $method] = $wrapped[$service] ?? [$service, '__invoke'];
+            $handlers[] = ['message' => $message, 'service' => $this->resolve($service), 'method' => $method];
+        }
+        $this->handlers = $handlers;
         $this->listeners = array_map(fn($listener) => ['service' => $this->resolve($listener['service'])] + $listener, $listeners);
     }
 
