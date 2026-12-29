@@ -183,7 +183,7 @@ final class ShopwareTest extends TestCase
         [$code, $output] = $this->command('symbol ' . escapeshellarg(self::LOAD));
         self::assertSame(0, $code);
         self::assertStringContainsString('called by App\Caller::run (src/Caller.php:3)', $output);
-        self::assertStringContainsString('Decorators, event listeners and routes of Shopware are not shown yet.', $output);
+        self::assertStringContainsString('Routes of Shopware are not shown yet.', $output);
     }
 
     public function testTheShopIsOnlyRead(): void

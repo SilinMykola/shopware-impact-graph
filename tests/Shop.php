@@ -4,11 +4,19 @@ declare(strict_types=1);
 namespace ImpactGraph\Tests;
 
 use ImpactGraph\Graph;
+use PHPUnit\Framework\Attributes\BeforeClass;
 
 /** A small shop in a temporary folder with git, and assertions about its graph. */
 trait Shop
 {
     private string $root;
+
+    /** Git sets these for a hook. With them the tests would commit into the repository of the hook. */
+    #[BeforeClass]
+    public static function forgetTheRepositoryOfAHook(): void
+    {
+        array_map(putenv(...), ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR', 'GIT_OBJECT_DIRECTORY', 'GIT_ALTERNATE_OBJECT_DIRECTORIES', 'GIT_PREFIX']);
+    }
 
     private function changed(Graph $graph): array
     {
