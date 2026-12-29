@@ -27,7 +27,7 @@ final class Container
     public function __construct(string $file)
     {
         $document = new \DOMDocument();
-        $xml = (string)file_get_contents($file);
+        $xml = (string)@file_get_contents($file);
         if ($xml === '' || !@$document->loadXML($xml, LIBXML_NONET)) {
             throw new \RuntimeException('invalid XML');
         }

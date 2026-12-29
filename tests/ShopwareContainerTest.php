@@ -210,6 +210,51 @@ final class ShopwareContainerTest extends TestCase
         $this->assertEdge($graph, 'event:Core\Event\Loaded', 'dispatched by', 'Core\Repository::read');
     }
 
+    public function testAnEventWithAFixedName(): void
+    {
+        $this->listeners();
+        $this->write('vendor/shopware/core/Names.php', '<?php namespace Core; class Names extends BaseNames { public const WRITTEN = "foo.written"; const string OWN = \'foo.own\'; const BUILT = self::class . ".built", EVENT = Event\Loaded::class; const NUMBER = 1; }');
+        $this->write('vendor/shopware/core/BaseNames.php', '<?php namespace Core; class BaseNames { const BASE = \'foo.base\'; }');
+        $this->write('vendor/shopware/core/Fixed.php', <<<'PHP'
+            <?php
+            namespace Core; use Core\Event\{Loaded, Named}; use Psr\EventDispatcher\EventDispatcherInterface;
+            class Fixed { public function __construct(private EventDispatcherInterface $events) {}
+                public function text() { $this->events->dispatch(new Named(), 'foo.written'); }
+                public function constant() { $this->events->dispatch (unknown(), Names::WRITTEN); }
+                public function typed() { $this->events->dispatch(new Named(), Names::OWN); }
+                public function inherited() { $this->events->dispatch(new Named(), Names::BASE); }
+                public function byClass() { $this->events->dispatch(new Named(), Loaded::class); }
+                public function built() { $this->events->dispatch(new Named(), Names::BUILT); }
+                public function event() { $this->events->dispatch(new Named(), Names::EVENT); }
+                public function missing() { $this->events->dispatch(new Named(), Names::MISSING); }
+                public function number() { $this->events->dispatch(new Named(), Names::NUMBER); }
+            }
+            PHP);
+        $events = fn(string $method): array => $this->notes($this->analyzer()->symbol("Core\\Fixed::$method", 1), "Core\\Fixed::$method", 'dispatches');
+        foreach (['text' => 'foo.written', 'constant' => 'foo.written', 'typed' => 'foo.own', 'inherited' => 'foo.base', 'byClass' => 'Core\Event\Loaded',
+            'built' => 'Core\Names.built', 'event' => 'Core\Event\Loaded'] as $method => $event) {
+            self::assertSame(["event:$event" => null], $events($method));
+        }
+        foreach (['missing', 'number'] as $method) {
+            self::assertSame(['event:Core\Event\Named' => 'under a name that is built at runtime, its listeners are not known'], $events($method));
+        }
+
+        $graph = $this->analyzer()->symbol('Core\Fixed::text', 1);
+        self::assertSame(['Acme\Listener::written' => 'priority 0', 'Acme\Listener::second' => 'priority 0'], $this->notes($graph, 'event:foo.written', 'observed by'));
+        $graph = $this->analyzer()->symbol('Acme\Listener::written', 1);
+        self::assertSame(['Core\Fixed::text', 'Core\Fixed::constant'], array_keys($this->notes($graph, 'event:foo.written', 'dispatched by')));
+        self::assertSame([], $this->about('foo.written', $graph));
+    }
+
+    public function testACallWithASpaceBeforeTheBracketDispatchesToo(): void
+    {
+        $this->listeners();
+        $this->write('vendor/shopware/core/Spaced.php', '<?php namespace Core; use Psr\EventDispatcher\EventDispatcherInterface; class Spaced { '
+            . 'public function __construct(private EventDispatcherInterface $events) {} public function run() { $this->events->Dispatch (new Event\Loaded()); } }');
+
+        $this->assertEdge($this->analyzer()->symbol('Acme\Listener::first', 1), 'event:Core\Event\Loaded', 'dispatched by', 'Core\Spaced::run');
+    }
+
     public function testAChangedListenerWithItsEventAndTheMethodsThatDispatchIt(): void
     {
         $this->listeners();
@@ -297,6 +342,19 @@ final class ShopwareContainerTest extends TestCase
         }
     }
 
+    public function testAContainerThatCannotBeRead(): void
+    {
+        chmod("$this->root/" . self::CONTAINER, 0);
+        if (is_readable("$this->root/" . self::CONTAINER)) {
+            self::markTestSkipped('This user can read every file.');
+        }
+        $output = (string)shell_exec(implode(' ', array_map('escapeshellarg', [PHP_BINARY, dirname(__DIR__) . '/bin/impact-graph',
+            'symbol', 'Core\Foo::load', "--path=$this->root"])) . ' 2>&1');
+        self::assertStringContainsString('called by Core\Caller::run', $output);
+        self::assertStringContainsString('could not be read', $output);
+        self::assertStringNotContainsString('Warning', $output);
+    }
+
     public function testTheNewestOfSeveralContainersIsUsed(): void
     {
         self::assertSame([], $this->about('container', $this->analyzer()->symbol('Core\Foo::load')));
@@ -325,8 +383,12 @@ final class ShopwareContainerTest extends TestCase
                 $this->about('outdated', $this->analyzer()->symbol('Core\Foo::load')));
             touch("$this->root/$path", time() - 100);
         }
-        // Other code does not change the container.
-        touch("$this->root/custom/plugins/Acme/src/Listener.php", time() + 100);
+        // Other code, tests and plugins that are not active do not change the container.
+        $this->write('custom/plugins/Acme/tests/Subscriber.php', $changes['custom/plugins/Acme/src/Subscriber.php']);
+        $this->write('custom/plugins/Off/src/Resources/config/services.xml', '<container/>');
+        foreach (['Acme/src/Listener.php', 'Acme/tests/Subscriber.php', 'Off/src/Resources/config/services.xml'] as $path) {
+            touch("$this->root/custom/plugins/$path", time() + 100);
+        }
         self::assertSame([], $this->about('outdated', $this->analyzer()->symbol('Core\Foo::load')));
     }
 

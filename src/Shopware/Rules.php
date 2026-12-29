@@ -19,6 +19,7 @@ final class Rules extends \ImpactGraph\Rules
 
     private readonly TypeResolver $types;
     private readonly Routes $routes;
+    private readonly Constants $constants;
     private ?Container $container = null;
     /** @var array<string, string> */
     private array $errors = [];
@@ -31,6 +32,7 @@ final class Rules extends \ImpactGraph\Rules
         parent::__construct($shopware, $classes, $graph);
         $this->types = new TypeResolver($classes);
         $this->routes = new Routes();
+        $this->constants = new Constants($classes);
         $files = $shopware->containers();
         if (!$files) {
             $graph->warnings[] = self::FROM_CONTAINER . ' are not shown: var/cache has no container of the debug mode. '
@@ -47,7 +49,7 @@ final class Rules extends \ImpactGraph\Rules
         if (count($files) > 1) {
             $graph->warnings[] = self::FROM_CONTAINER . " come from $name, the newest container of " . count($files) . '.';
         }
-        if ($newer = $shopware->newerServiceFile((int)filemtime($files[0]))) {
+        if ($newer = $shopware->newerServiceFile((int)filemtime($files[0]), $this->container->classes)) {
             $graph->warnings[] = "$newer is newer than the container of Shopware. " . self::FROM_CONTAINER . ' can be outdated.';
         }
         $this->warnAboutInactivePlugins($changes);
@@ -74,11 +76,11 @@ final class Rules extends \ImpactGraph\Rules
             }
         }
         $info = $this->classes->get($class);
-        foreach ($info ? $this->events($info, $method) : [] as [$event, , $named]) {
+        foreach ($info ? $this->events($info, $method) : [] as [$event, , $known]) {
             $this->event($event, 1);
             $this->graph->edge($id, "event:$event", 'dispatches',
-                ['note' => $named ? 'under a name that is built at runtime, its listeners are not known' : null]);
-            foreach ($named ? [] : $this->container->listeners ?? [] as $listener) {
+                ['note' => $known ? null : 'under a name that is built at runtime, its listeners are not known']);
+            foreach ($known ? $this->container->listeners ?? [] : [] as $listener) {
                 if ($listener['event'] === $event && $declaring = $this->declaring($listener['service'], $listener['method'])) {
                     $to = $this->method($this->container->classes[$listener['service']],
                         $declaring->methods[strtolower($listener['method'])]['name'], 2, null, 'observer');
@@ -189,7 +191,7 @@ final class Rules extends \ImpactGraph\Rules
             ? ['context' => 'event'] + $this->classData($event) : ['label' => $event, 'context' => 'event']);
     }
 
-    /** @return list<array{string, int, bool}> events that a method dispatches: class, line, has a name of its own */
+    /** @return list<array{string, int, bool}> events that a method dispatches: name or class, line, is the name known */
     private function events(ClassInfo $class, string $method): array
     {
         $events = [];
@@ -197,11 +199,16 @@ final class Rules extends \ImpactGraph\Rules
             if (!isset($call[4])) {
                 continue;
             }
-            [, $receiver, $line, , [$argument, $named]] = $call;
+            [, $receiver, $line, , [$argument, $second]] = $call;
             $dispatchers = array_filter($this->types->resolve($receiver, $class, strtolower($method)),
                 fn($type) => $this->classes->isA($type, 'Psr\EventDispatcher\EventDispatcherInterface'));
-            foreach ($dispatchers ? $this->types->resolve($argument, $class, strtolower($method)) : [] as $event) {
-                $events[] = [$event, $line, $named];
+            if (!$dispatchers) {
+                continue;
+            }
+            $name = is_array($second) ? $this->constants->text(...$second) : $second;
+            // Without a name of its own an event has the name of its class.
+            foreach (is_string($name) ? [$name] : $this->types->resolve($argument, $class, strtolower($method)) as $event) {
+                $events[] = [$event, $line, $name !== false];
             }
         }
         return $events;
@@ -209,14 +216,13 @@ final class Rules extends \ImpactGraph\Rules
 
     private function dispatchers(string $event, int $level): void
     {
-        if (!str_contains($event, '\\')) {
+        $this->dispatched ??= $this->allDispatched();
+        if (!isset($this->dispatched[$event]) && !str_contains($event, '\\')) {
             $warning = "What dispatches the event $event is not known: its name is built at runtime.";
             if (!in_array($warning, $this->graph->warnings, true)) {
                 $this->graph->warnings[] = $warning;
             }
-            return;
         }
-        $this->dispatched ??= $this->allDispatched();
         foreach ($this->dispatched[$event] ?? [] as [$class, $method, $file, $line]) {
             $this->graph->edge("event:$event", $this->method($class, $method, $level), 'dispatched by', ['file' => $file, 'line' => $line]);
         }
@@ -228,13 +234,13 @@ final class Rules extends \ImpactGraph\Rules
         $result = [];
         foreach ($this->project->files() as $file) {
             $path = $this->project->relative($file);
-            if (Project::isTest($path) || !str_contains((string)file_get_contents($file), 'dispatch(')) {
+            if (Project::isTest($path) || !preg_match('/\bdispatch\s*\(/i', (string)file_get_contents($file))) {
                 continue;
             }
             foreach ($this->classes->inFile($file) as $class) {
                 foreach ($class->methods as $method) {
-                    foreach ($this->events($class, $method['name']) as [$event, $line, $named]) {
-                        if (!$named) {
+                    foreach ($this->events($class, $method['name']) as [$event, $line, $known]) {
+                        if ($known) {
                             $result[$event][] = [$class->name, $method['name'], $path, $line];
                         }
                     }
@@ -244,7 +250,6 @@ final class Rules extends \ImpactGraph\Rules
         return $result;
     }
 
-    /** Shopware makes a service of the main class of every active plugin. */
     private function warnAboutInactivePlugins(array $changes): void
     {
         $plugins = [];
@@ -255,8 +260,7 @@ final class Rules extends \ImpactGraph\Rules
             }
         }
         foreach (array_keys($plugins) as $plugin) {
-            $namespaces = $this->shopware->namespacesOf($plugin);
-            if (!array_filter($this->container->classes, static fn($class) => array_filter($namespaces, static fn($n) => str_starts_with($class, $n)))) {
+            if (!$this->shopware->isActive($this->shopware->root . "/$plugin", $this->container->classes)) {
                 $this->graph->warnings[] = "The plugin $plugin has no service in the container, so it is not active. "
                     . 'Its ' . lcfirst(self::FROM_CONTAINER) . ' are not shown.';
             }
