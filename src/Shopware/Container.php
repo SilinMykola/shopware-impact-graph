@@ -23,7 +23,8 @@ final class Container
     public function __construct(string $file)
     {
         $document = new \DOMDocument();
-        if (!@$document->loadXML((string)file_get_contents($file), LIBXML_NONET)) {
+        $xml = (string)file_get_contents($file);
+        if ($xml === '' || !@$document->loadXML($xml, LIBXML_NONET)) {
             throw new \RuntimeException('invalid XML');
         }
         $classes = $arguments = $inner = $decorated = $listeners = [];
@@ -41,8 +42,11 @@ final class Container
                     $inner[$id] = $child->getAttribute('inner');
                     $decorated[$child->getAttribute('id')] = true;
                 } elseif ($child->localName === 'call' && $child->getAttribute('method') === 'addListener') {
-                    [$event, $callback, $priority] = self::elements($child) + [2 => null];
-                    [$listener, $method] = self::elements($callback) + [1 => null];
+                    [$event, $callback, $priority] = self::elements($child) + [null, null, null];
+                    if (!$callback) {
+                        continue;
+                    }
+                    [$listener, $method] = $callback->getAttribute('type') === 'collection' ? self::elements($callback) + [1 => null] : [$callback, null];
                     $listeners[] = ['event' => $event->textContent, 'service' => self::id($listener),
                         'method' => $method?->textContent ?? '__invoke', 'priority' => (int)$priority?->textContent];
                 }
@@ -61,7 +65,7 @@ final class Container
         }
         $this->chains = $chains;
         usort($listeners, static fn($a, $b) => $b['priority'] <=> $a['priority']);
-        $this->listeners = $listeners;
+        $this->listeners = array_map(fn($listener) => ['service' => $this->resolve($listener['service'])] + $listener, $listeners);
     }
 
     private function resolve(string $id): string

@@ -121,6 +121,24 @@ final class ShopwareContainerTest extends TestCase
             <service id="Core\Caller" class="Core\Caller"><argument type="service" id="Core\Foo"/><argument type="service" id="Core\Foo"/></service>');
         self::assertTrue($this->certain('Core\Foo::load', 'Core\Caller::run'));
 
+        // The container does not say what the other parameter gets: null, an iterator or a factory.
+        $this->container('<service id="Core\Foo" class="Core\Foo"/>
+            <service id="Core\Caller" class="Core\Caller"><argument type="service" id="Core\Foo"/><argument type="string">x</argument></service>');
+        self::assertFalse($this->certain('Core\Foo::load', 'Core\Caller::run'));
+        // A parameter of a class below the type of the call takes its own argument.
+        $this->write('vendor/shopware/core/Caller.php', '<?php namespace Core; class Caller { public function __construct(private ?AbstractFoo $foo, private Foo $other) {} '
+            . 'public function run() { $this->foo->load(); } }');
+        $this->container('<service id="Core\Foo" class="Core\Foo"/>
+            <service id="Core\Caller" class="Core\Caller"><argument type="constant">null</argument><argument type="service" id="Core\Foo"/></service>');
+        self::assertFalse($this->certain('Core\Foo::load', 'Core\Caller::run'));
+        // Two types of one parameter need one argument.
+        $this->write('vendor/shopware/core/Caller.php', '<?php namespace Core; class Caller { public function __construct(private AbstractFoo|Foo $foo) {} '
+            . 'public function run() { $this->foo->load(); } }');
+        $this->container('<service id="Core\Foo" class="Core\Foo"/><service id="Core\Caller" class="Core\Caller"><argument type="service" id="Core\Foo"/></service>');
+        self::assertTrue($this->certain('Core\Foo::load', 'Core\Caller::run'));
+        $this->write('vendor/shopware/core/Caller.php', '<?php namespace Core; class Caller { public function __construct(private AbstractFoo $foo) {} '
+            . 'public function run() { $this->foo->load(); } }');
+
         // A service without a name of its own is described inside the argument.
         $inline = static fn(string $class): string => "<argument type=\"service\"><service class=\"Core\\$class\"/></argument>";
         $this->container('<service id="Core\Caller" class="Core\Caller">' . $inline('Foo') . '</service><service id="other" class="Other">' . $inline('CachedFoo') . '</service>');
@@ -152,6 +170,35 @@ final class ShopwareContainerTest extends TestCase
         self::assertSame([], $this->notes($graph, 'event:Core\Event\Named', 'observed by'));
     }
 
+    public function testListenersInOtherFormsThanTheOneOfSymfony(): void
+    {
+        $this->write('custom/plugins/Acme/src/Invokable.php', '<?php namespace Acme; class Invokable { public function __invoke() {} }');
+        $call = static fn(string $arguments): string => "<call method=\"addListener\">$arguments</call>";
+        $event = '<argument>Core\Event\Loaded</argument>';
+        $this->container('<service id="alias" alias="Acme\Listener"/><service id="Acme\Listener" class="Acme\Listener"/><service id="Acme\Invokable" class="Acme\Invokable"/>'
+            . '<service id="dispatcher" class="Dispatcher">'
+            . $call("$event<argument type=\"collection\"><argument type=\"service_closure\" id=\"alias\"/><argument>first</argument></argument><argument>3</argument>")
+            . $call("$event<argument type=\"service\" id=\"Acme\Invokable\"/><argument>2</argument>")
+            . $call("$event<argument type=\"service\"><service class=\"Acme\Invokable\"/></argument><argument>1</argument>")
+            . $call("$event<argument>a_function</argument>")
+            . $call('<argument type="service" id="Acme\Listener"/>') . '</service>');
+
+        self::assertSame(['Acme\Listener::first' => 'priority 3', 'Acme\Invokable::__invoke' => 'priority 2'],
+            $this->notes($this->analyzer()->symbol('Core\Loader::created', 1), 'event:Core\Event\Loaded', 'observed by'));
+    }
+
+    public function testAnEventThatIsCreatedInAnotherFileIsDispatchedHere(): void
+    {
+        $this->listeners();
+        $this->write('vendor/shopware/core/Factory.php', '<?php namespace Core; use Core\Event\Loaded; class Factory { public function create(): Loaded { return new Loaded(); } }');
+        $this->write('vendor/shopware/core/Repository.php', '<?php namespace Core; use Psr\EventDispatcher\EventDispatcherInterface; '
+            . 'class Repository { public function __construct(private Factory $factory, private EventDispatcherInterface $events) {} '
+            . 'public function read() { $this->events->dispatch($this->factory->create()); } }');
+        $graph = $this->analyzer()->symbol('Acme\Listener::first', 1);
+
+        $this->assertEdge($graph, 'event:Core\Event\Loaded', 'dispatched by', 'Core\Repository::read');
+    }
+
     public function testAChangedListenerWithItsEventAndTheMethodsThatDispatchIt(): void
     {
         $this->listeners();
@@ -173,10 +220,12 @@ final class ShopwareContainerTest extends TestCase
         self::assertContains('Decorators and event listeners are not shown: var/cache has no container of the debug mode. '
             . 'This command creates it: APP_ENV=dev APP_DEBUG=1 bin/console cache:clear', $graph->warnings);
 
-        $this->write(self::CONTAINER, '<container><services>');
-        $graph = $this->analyzer()->symbol('Core\Foo::load', 1);
-        $this->assertEdge($graph, 'Core\Foo::load', 'called by', 'Core\Caller::run');
-        self::assertContains(self::CONTAINER . ' could not be read: invalid XML', $graph->warnings);
+        foreach (['<container><services>', ''] as $broken) {
+            $this->write(self::CONTAINER, $broken);
+            $graph = $this->analyzer()->symbol('Core\Foo::load', 1);
+            $this->assertEdge($graph, 'Core\Foo::load', 'called by', 'Core\Caller::run');
+            self::assertContains(self::CONTAINER . ' could not be read: invalid XML', $graph->warnings);
+        }
     }
 
     public function testTheNewestOfSeveralContainersIsUsed(): void

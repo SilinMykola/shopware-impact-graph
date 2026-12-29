@@ -12,6 +12,8 @@ final class Rules extends \ImpactGraph\Rules
     private ?Container $container = null;
     /** @var array<string, string> */
     private array $errors = [];
+    /** @var array<string, list<array{string, string, string, int}>>|null event => class, method, file and line that dispatch it */
+    private ?array $dispatched = null;
 
     /** @param list<array> $changes see ChangeDetector::detect() */
     public function __construct(private readonly Project $shopware, ClassRepository $classes, Graph $graph, array $changes)
@@ -109,13 +111,16 @@ final class Rules extends \ImpactGraph\Rules
     public function isCertain(?string $caller, string $receiver, string $target, string $method): bool
     {
         $constructor = $caller === null ? null : $this->classes->declaring($caller, '__construct');
-        if (!in_array($receiver, array_column($constructor?->methods['__construct']['params'] ?? [], 0), true)) {
+        $params = array_filter($constructor?->methods['__construct']['params'] ?? [], fn($param) => $this->classes->isA($param[0], $receiver));
+        if (!in_array($receiver, array_column($params, 0), true)) {
             return false;
         }
+        $count = count(array_unique(array_column($params, 2)));
         foreach (array_keys($this->container->classes ?? [], $caller, true) as $service) {
             $given = array_filter($this->container->arguments[$service] ?? [],
                 fn($argument) => $this->classes->isA($this->container->classes[$argument] ?? '', $receiver));
-            if ($given && !array_filter($given, fn($argument) => !$this->runs($argument, $target, $method))) {
+            // With fewer services than parameters it is not known what the others get.
+            if (count($given) >= $count && !array_filter($given, fn($argument) => !$this->runs($argument, $target, $method))) {
                 return true;
             }
         }
@@ -178,26 +183,32 @@ final class Rules extends \ImpactGraph\Rules
             $this->graph->warnings[] = "What dispatches the event $event is not known: its name is built at runtime.";
             return;
         }
-        $name = substr($event, strrpos($event, '\\') + 1);
+        $this->dispatched ??= $this->allDispatched();
+        foreach ($this->dispatched[$event] ?? [] as [$class, $method, $file, $line]) {
+            $this->graph->edge("event:$event", $this->method($class, $method, $level), 'dispatched by', ['file' => $file, 'line' => $line]);
+        }
+    }
+
+    /** The event can be created in another file, so every file that dispatches something is read. */
+    private function allDispatched(): array
+    {
+        $result = [];
         foreach ($this->project->files() as $file) {
-            if (Project::isTest($this->project->relative($file))) {
-                continue;
-            }
-            $code = (string)file_get_contents($file);
-            if (!str_contains($code, $name) || !str_contains($code, 'dispatch(')) {
+            $path = $this->project->relative($file);
+            if (Project::isTest($path) || !str_contains((string)file_get_contents($file), 'dispatch(')) {
                 continue;
             }
             foreach ($this->classes->inFile($file) as $class) {
                 foreach ($class->methods as $method) {
-                    foreach ($this->events($class, $method['name']) as [$dispatched, $line, $named]) {
-                        if ($dispatched === $event && !$named) {
-                            $to = $this->method($class->name, $method['name'], $level);
-                            $this->graph->edge("event:$event", $to, 'dispatched by', ['file' => $this->project->relative($file), 'line' => $line]);
+                    foreach ($this->events($class, $method['name']) as [$event, $line, $named]) {
+                        if (!$named) {
+                            $result[$event][] = [$class->name, $method['name'], $path, $line];
                         }
                     }
                 }
             }
         }
+        return $result;
     }
 
     /** Shopware makes a service of the main class of every active plugin. */
