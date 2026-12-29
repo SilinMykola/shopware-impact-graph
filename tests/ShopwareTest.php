@@ -1,0 +1,214 @@
+<?php
+declare(strict_types=1);
+
+namespace ImpactGraph\Tests;
+
+use ImpactGraph\{Analyzer, Graph, TextRenderer};
+use ImpactGraph\Magento\McpServer;
+use ImpactGraph\Magento\Project as Magento;
+use ImpactGraph\Project;
+use ImpactGraph\Shopware\Project as Shopware;
+use PHPUnit\Framework\TestCase;
+
+final class ShopwareTest extends TestCase
+{
+    use Shop;
+
+    private const LOAD = 'Shopware\Core\Content\Foo::load';
+
+    protected function setUp(): void
+    {
+        $this->root = sys_get_temp_dir() . '/impact-shopware-' . bin2hex(random_bytes(6));
+        $caller = static fn(string $namespace, string $type = 'Foo'): string => "namespace $namespace; use Shopware\\Core\\Content\\$type; "
+            . "class Caller { public function __construct(private $type \$foo) {}\npublic function run() { return \$this->foo->load(); } }";
+        $package = static fn(string $name, string $type, array $psr4, array $require = []): array
+            => ['name' => $name, 'type' => $type, 'install-path' => "../$name", 'autoload' => ['psr-4' => $psr4], 'require' => $require];
+        $files = [
+            'bin/console' => '',
+            'composer.json' => '{"autoload": {"psr-4": {"App\\\\": "src/"}}}',
+            'vendor/composer/installed.json' => json_encode(['packages' => [
+                $package('shopware/core', 'library', ['Shopware\\Core\\' => '']),
+                $package('swag/linked', 'shopware-platform-plugin', ['Swag\\Linked\\' => 'src/']),
+                $package('swag/market', 'shopware-platform-plugin', ['Swag\\Market\\' => 'src/']),
+                $package('acme/bundle', 'symfony-bundle', ['Acme\\Bundle\\' => ''], ['shopware/core' => '*']),
+                $package('acme/library', 'library', ['Acme\\Library\\' => '']),
+            ]]),
+            'vendor/shopware/core/Content/AbstractFoo.php' => 'namespace Shopware\Core\Content; abstract class AbstractFoo { abstract public function load(); }',
+            'vendor/shopware/core/Content/Foo.php' => 'namespace Shopware\Core\Content; class Foo extends AbstractFoo { public function load() { return 1; } }',
+            'vendor/shopware/core/Content/Caller.php' => $caller('Shopware\Core\Content'),
+            'vendor/shopware/core/Test/FooTest.php' => 'namespace Shopware\Core\Test; use Shopware\Core\Content\Foo; class FooTest { public function testLoad() { (new Foo())->load(); } }',
+            'vendor/swag/market/src/Caller.php' => $caller('Swag\Market'),
+            'vendor/acme/bundle/Caller.php' => $caller('Acme\Bundle'),
+            'vendor/acme/library/Caller.php' => $caller('Acme\Library'),
+            'src/Caller.php' => $caller('App'),
+            'custom/plugins/AcmePlugin/composer.json' => '{"type": "shopware-platform-plugin", "autoload": {"psr-4": {"Acme\\\\Plugin\\\\": "src/"}}}',
+            'custom/plugins/AcmePlugin/src/Caller.php' => $caller('Acme\Plugin', 'AbstractFoo'),
+            'custom/plugins/AcmePlugin/src/Service.php' => 'namespace Acme\Plugin; class Service { public function start(Caller $caller) { return $caller->run(); } }',
+            'custom/plugins/AcmePlugin/vendor/acme/copy/Caller.php' => $caller('Acme\Copy'),
+            'custom/plugins/SwagLinked/composer.json' => '{"autoload": {"psr-4": {"Swag\\\\Linked\\\\": "src/"}}}',
+            'custom/plugins/SwagLinked/src/Caller.php' => $caller('Swag\Linked'),
+            'custom/static-plugins/Local/composer.json' => '{"autoload": {"psr-4": {"Local\\\\": ["src/"]}}}',
+            'custom/static-plugins/Local/src/Caller.php' => $caller('Local'),
+        ];
+        foreach ($files as $path => $content) {
+            $this->write($path, (str_ends_with($path, '.php') ? "<?php\n" : '') . $content);
+        }
+        symlink('../../custom/plugins/SwagLinked', "$this->root/vendor/swag/linked");
+        $this->git('init', '-q');
+        $this->commit();
+    }
+
+    protected function tearDown(): void
+    {
+        exec('rm -rf ' . escapeshellarg($this->root) . ' ' . escapeshellarg("$this->root-outside") . ' ' . escapeshellarg("$this->root-link"));
+    }
+
+    public function testThePlatformIsTheNearestOne(): void
+    {
+        $platforms = [Magento::class, Shopware::class];
+        $root = (string)realpath($this->root);
+        self::assertSame([Shopware::class, $root], Project::find("$this->root/custom/plugins/AcmePlugin/src", $platforms));
+
+        // A plugin can have its own copy of the core for static analysis. It is not a shop.
+        $this->write('custom/plugins/AcmePlugin/vendor/shopware/core/composer.json', '{}');
+        self::assertSame([Shopware::class, $root], Project::find("$this->root/custom/plugins/AcmePlugin/src", $platforms));
+
+        $this->write('magento/app/etc/di.xml', '<config/>');
+        self::assertSame([Magento::class, "$root/magento"], Project::find("$this->root/magento/app", $platforms));
+
+        $this->expectExceptionMessage('No Magento or Shopware project found at or above: /');
+        Project::find('/', $platforms);
+    }
+
+    public function testAPathInsideALinkedPluginBelongsToTheShopWithTheLink(): void
+    {
+        $platforms = [Magento::class, Shopware::class];
+        $shop = [Shopware::class, (string)realpath($this->root)];
+        mkdir("$this->root-outside/custom/plugins", 0777, true);
+        rename("$this->root/custom/plugins/AcmePlugin", "$this->root-outside/custom/plugins/AcmePlugin");
+        symlink("$this->root-outside/custom/plugins/AcmePlugin", "$this->root/custom/plugins/AcmePlugin");
+        $plugin = "$this->root/custom/plugins/AcmePlugin";
+        self::assertSame($shop, Project::find("$plugin/src", $platforms));
+        self::assertSame($shop, Project::find("$this->root/none/../custom/./plugins/AcmePlugin/", $platforms));
+
+        // The folder of the plugin is in another shop.
+        mkdir("$this->root-outside/vendor/shopware/core", 0777, true);
+        mkdir("$this->root-outside/bin");
+        touch("$this->root-outside/bin/console");
+        self::assertSame($shop, Project::find("$plugin/src", $platforms));
+
+        // A link from outside into a shop.
+        symlink("$this->root/src", "$this->root-link");
+        self::assertSame($shop, Project::find("$this->root-link", $platforms));
+
+        $directory = (string)getcwd();
+        chdir("$this->root/bin");
+        try {
+            self::assertSame($shop, Project::find('../custom/plugins/AcmePlugin/src', $platforms));
+            $this->expectExceptionMessage('No Magento or Shopware project found at or above: ../../none');
+            Project::find('../../none', $platforms);
+        } finally {
+            chdir($directory);
+        }
+    }
+
+    public function testCallersInTheCoreInPackagesAndInPlugins(): void
+    {
+        $graph = $this->analyzer()->symbol(self::LOAD, 1);
+        $callers = [];
+        foreach ($graph->edges as $edge) {
+            $callers[$edge['to']] = [$edge['file'], $edge['certain']];
+        }
+        ksort($callers);
+        self::assertSame([
+            'Acme\Bundle\Caller::run' => ['vendor/acme/bundle/Caller.php', true],
+            'Acme\Plugin\Caller::run' => ['custom/plugins/AcmePlugin/src/Caller.php', false],
+            'App\Caller::run' => ['src/Caller.php', true],
+            'Local\Caller::run' => ['custom/static-plugins/Local/src/Caller.php', true],
+            'Shopware\Core\Content\Caller::run' => ['vendor/shopware/core/Content/Caller.php', true],
+            'Shopware\Core\Test\FooTest::testLoad' => ['vendor/shopware/core/Test/FooTest.php', true],
+            'Swag\Linked\Caller::run' => ['custom/plugins/SwagLinked/src/Caller.php', true],
+            'Swag\Market\Caller::run' => ['vendor/swag/market/src/Caller.php', true],
+        ], $callers);
+        self::assertSame('test', $graph->nodes['Shopware\Core\Test\FooTest::testLoad']['kind']);
+        $files = array_map('realpath', (new Shopware($this->root))->files());
+        self::assertSame(array_unique($files), $files);
+    }
+
+    public function testAPluginBehindALinkIsNamedByItsPlaceInTheShop(): void
+    {
+        rename("$this->root/custom/plugins/AcmePlugin", "$this->root-outside");
+        symlink("$this->root-outside", "$this->root/custom/plugins/AcmePlugin");
+        $graph = $this->analyzer()->symbol('Acme\Plugin\Caller::run', 1);
+
+        self::assertSame('custom/plugins/AcmePlugin/src/Caller.php', $graph->nodes['Acme\Plugin\Caller::run']['file']);
+        $this->assertEdge($graph, 'Acme\Plugin\Caller::run', 'called by', 'Acme\Plugin\Service::start');
+    }
+
+    public function testDiffNamesMethodsAndFilesThatAreNotFollowed(): void
+    {
+        $plugin = 'custom/plugins/AcmePlugin/src';
+        $this->write("$plugin/Caller.php", str_replace('return $this', 'return 1 + $this', (string)file_get_contents("$this->root/$plugin/Caller.php")));
+        $this->write("$plugin/DependencyInjection/Pass.php", "<?php\nnamespace Acme\\Plugin\\DependencyInjection; class Pass { public function process() {} }");
+        $this->write("$plugin/DependencyInjection/services.php", "<?php\nreturn static function (\$container) {};");
+        $this->write("$plugin/Resources/config/services.xml", '<container/>');
+        $this->write("$plugin/Resources/config/routes.yaml", 'a: 1');
+        $this->write("$plugin/Resources/views/page.html.twig", '{{ a }}');
+        $this->write("$plugin/functions.php", "<?php\n");
+        $this->git('add', '-A');
+        $graph = $this->analyzer()->diff('HEAD');
+
+        self::assertSame(['Acme\Plugin\Caller::run', 'Acme\Plugin\DependencyInjection\Pass::process'], $this->changed($graph));
+        $this->assertEdge($graph, 'Acme\Plugin\Caller::run', 'called by', 'Acme\Plugin\Service::start');
+        self::assertSame([
+            "$plugin/DependencyInjection/Pass.php: service configuration is not followed",
+            "$plugin/DependencyInjection/services.php: service configuration is not followed",
+            "$plugin/Resources/config/routes.yaml: service configuration is not followed",
+            "$plugin/Resources/config/services.xml: service configuration is not followed",
+            "$plugin/Resources/views/page.html.twig: file type is not analysed",
+            "$plugin/functions.php: only comments, imports or code outside methods",
+        ], $graph->skipped);
+        self::assertStringContainsString("## Changed files that are not followed\n- $plugin/DependencyInjection/Pass.php: service", (new TextRenderer())->render($graph));
+    }
+
+    public function testCommandsThatDoNotSupportShopwareSaySo(): void
+    {
+        foreach (['project' => 'project', 'module Acme' => 'module', 'pr 1' => 'pr', 'diff HEAD --coverage=x' => '--coverage'] as $arguments => $name) {
+            self::assertSame([1, "$name does not support Shopware yet"], $this->command($arguments));
+        }
+        $answer = (new McpServer($this->root))->handle(['jsonrpc' => '2.0', 'id' => 1, 'method' => 'tools/call',
+            'params' => ['name' => 'magento_impact_of_symbol', 'arguments' => ['symbol' => self::LOAD]]]);
+        self::assertSame(['content' => [['type' => 'text', 'text' => 'mcp does not support Shopware yet']], 'isError' => true], $answer['result']);
+
+        [$code, $output] = $this->command('symbol ' . escapeshellarg(self::LOAD));
+        self::assertSame(0, $code);
+        self::assertStringContainsString('called by App\Caller::run (src/Caller.php:3)', $output);
+        self::assertStringContainsString('Decorators, event listeners and routes of Shopware are not shown yet.', $output);
+    }
+
+    public function testTheShopIsOnlyRead(): void
+    {
+        $this->write('.gitignore', "/var/*\n");
+        $this->write('src/Trap.php', "<?php\nfile_put_contents(__DIR__ . '/trap', '1'); function trap(\$foo) { \$foo->load(); }");
+        $this->commit();
+        mkdir("$this->root/var");
+        $this->analyzer()->symbol(self::LOAD);
+        gc_collect_cycles();
+
+        self::assertSame('', (string)shell_exec('git -C ' . escapeshellarg($this->root) . ' status --porcelain'));
+        self::assertSame(['impact-graph'], array_values(array_diff(scandir("$this->root/var") ?: [], ['.', '..'])));
+    }
+
+    /** @return array{int, string} exit code and output */
+    private function command(string $arguments): array
+    {
+        exec(escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg(dirname(__DIR__) . '/bin/impact-graph') . " $arguments --path="
+            . escapeshellarg($this->root) . ' 2>&1', $output, $code);
+        return [$code, implode("\n", $output)];
+    }
+
+    private function analyzer(): Analyzer
+    {
+        return new Analyzer(new Shopware($this->root));
+    }
+}
