@@ -113,7 +113,9 @@ final class ShopwareContainerTest extends TestCase
     public function testDecoratorsWithoutTheirTag(): void
     {
         $this->container('<service id="Core\BarInterface" alias="Acme\OuterFoo"/>' . preg_replace('/<tag name="container.decorator"[^>]*>/', '', self::DECORATED)
-            . '<service id="foo.repository" class="Core\CachedFoo"/><service id="foo.repository.inner" class="Core\Repository"/><service id=".gone.inner" class="Core\Foo"/>');
+            . '<service id="foo.repository" class="Core\CachedFoo"/><service id="foo.repository.inner" class="Core\Repository"/><service id=".gone.inner" class="Core\Foo"/>'
+            // Without a tag, a decorator with its own name for the wrapped service is not known.
+            . '<service id="bar" alias="Acme\Bar"/><service id="Acme\Bar" class="Acme\Bar"><argument type="service" id="old_bar"/></service><service id="old_bar" class="Core\Bar"/>');
         $this->write('vendor/shopware/core/Repository.php', '<?php namespace Core; class Repository { public function load() {} }');
 
         $this->testDecoratorsOfAChangedMethodInTheOrderInWhichTheyRun();

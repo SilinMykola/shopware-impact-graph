@@ -38,6 +38,10 @@ The tool SHALL show which decorators wrap a changed method, and what a changed d
 - **WHEN** a service has several decorators
 - **THEN** they are shown in the order in which they run
 
+#### Scenario: Own name for the wrapped service in Shopware 6.4
+- **WHEN** the container has no tag for a decorator, and the decorator gives the wrapped service another name than `<decorator>.inner`
+- **THEN** the decorator is not shown
+
 ### Requirement: Events
 The tool SHALL connect dispatched events with their listeners in both directions.
 
@@ -59,6 +63,10 @@ The tool SHALL connect dispatched events with their listeners in both directions
 #### Scenario: Route as an attribute or in a comment
 - **WHEN** an affected method has `#[Route]` or `@Route`
 - **THEN** the path of the route is listed, with the prefix of its class
+
+#### Scenario: Route with a path that cannot be read
+- **WHEN** the path of a route is not a text or a constant that the tool can read, such as the value of an enum
+- **THEN** the route is not listed
 
 #### Scenario: Message handler
 - **WHEN** an affected method handles a message
