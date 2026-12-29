@@ -3,7 +3,7 @@ declare(strict_types=1);
 
 namespace ImpactGraph\Tests;
 
-use ImpactGraph\{Analyzer, Graph};
+use ImpactGraph\{Analyzer, Graph, TextRenderer};
 use ImpactGraph\Magento\McpServer;
 use ImpactGraph\Magento\Project as Magento;
 use ImpactGraph\Project;
@@ -60,7 +60,7 @@ final class ShopwareTest extends TestCase
 
     protected function tearDown(): void
     {
-        exec('rm -rf ' . escapeshellarg($this->root) . ' ' . escapeshellarg("$this->root-outside"));
+        exec('rm -rf ' . escapeshellarg($this->root) . ' ' . escapeshellarg("$this->root-outside") . ' ' . escapeshellarg("$this->root-link"));
     }
 
     public function testThePlatformIsTheNearestOne(): void
@@ -78,6 +78,38 @@ final class ShopwareTest extends TestCase
 
         $this->expectExceptionMessage('No Magento or Shopware project found at or above: /');
         Project::find('/', $platforms);
+    }
+
+    public function testAPathInsideALinkedPluginBelongsToTheShopWithTheLink(): void
+    {
+        $platforms = [Magento::class, Shopware::class];
+        $shop = [Shopware::class, (string)realpath($this->root)];
+        mkdir("$this->root-outside/custom/plugins", 0777, true);
+        rename("$this->root/custom/plugins/AcmePlugin", "$this->root-outside/custom/plugins/AcmePlugin");
+        symlink("$this->root-outside/custom/plugins/AcmePlugin", "$this->root/custom/plugins/AcmePlugin");
+        $plugin = "$this->root/custom/plugins/AcmePlugin";
+        self::assertSame($shop, Project::find("$plugin/src", $platforms));
+        self::assertSame($shop, Project::find("$this->root/none/../custom/./plugins/AcmePlugin/", $platforms));
+
+        // The folder of the plugin is in another shop.
+        mkdir("$this->root-outside/vendor/shopware/core", 0777, true);
+        mkdir("$this->root-outside/bin");
+        touch("$this->root-outside/bin/console");
+        self::assertSame($shop, Project::find("$plugin/src", $platforms));
+
+        // A link from outside into a shop.
+        symlink("$this->root/src", "$this->root-link");
+        self::assertSame($shop, Project::find("$this->root-link", $platforms));
+
+        $directory = (string)getcwd();
+        chdir("$this->root/bin");
+        try {
+            self::assertSame($shop, Project::find('../custom/plugins/AcmePlugin/src', $platforms));
+            $this->expectExceptionMessage('No Magento or Shopware project found at or above: ../../none');
+            Project::find('../../none', $platforms);
+        } finally {
+            chdir($directory);
+        }
     }
 
     public function testCallersInTheCoreInPackagesAndInPlugins(): void
@@ -136,6 +168,7 @@ final class ShopwareTest extends TestCase
             "$plugin/Resources/views/page.html.twig: file type is not analysed",
             "$plugin/functions.php: only comments, imports or code outside methods",
         ], $graph->skipped);
+        self::assertStringContainsString("## Changed files that are not followed\n- $plugin/DependencyInjection/Pass.php: service", (new TextRenderer())->render($graph));
     }
 
     public function testCommandsThatDoNotSupportShopwareSaySo(): void
