@@ -1,0 +1,19 @@
+{
+    "name": "silin/shopware-impact-graph",
+    "description": "See what a Shopware 6 change affects and which tests to run: callers, decorators, event listeners, routes and message handlers. CLI and HTML.",
+    "type": "library",
+    "license": "MIT",
+    "keywords": ["shopware", "shopware6", "static-analysis", "dependency-graph", "impact-analysis", "code-review", "dev"],
+    "require": {
+        "php": ">=8.2",
+        "ext-dom": "*",
+        "nikic/php-parser": "^5.3",
+        "silin/impact-graph-engine": "^0.1"
+    },
+    "require-dev": { "phpunit/phpunit": "^11.0" },
+    "autoload": { "psr-4": { "ImpactGraph\\Shopware\\": "src/Shopware/" } },
+    "autoload-dev": { "psr-4": { "ImpactGraph\\Tests\\": "tests/" } },
+    "scripts": { "test": "phpunit --no-configuration --fail-on-warning --display-warnings tests" },
+    "bin": ["bin/impact-graph"],
+    "config": { "sort-packages": true }
+}
