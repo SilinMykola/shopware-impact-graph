@@ -3,7 +3,7 @@ declare(strict_types=1);
 
 namespace ImpactGraph\Tests;
 
-use ImpactGraph\{Analyzer, Git, Graph, TextRenderer};
+use ImpactGraph\{Analyzer, Graph, TextRenderer};
 use ImpactGraph\Shopware\Project;
 use PHPUnit\Framework\TestCase;
 
@@ -175,9 +175,6 @@ final class ShopwareTest extends TestCase
 
     public function testAPluginWithItsOwnGitIsComparedInItsGit(): void
     {
-        if (!property_exists(Git::class, 'prefix')) {
-            self::markTestSkipped('Needs the next version of the engine.');
-        }
         $this->write('.gitignore', '/custom/plugins/AcmePlugin');
         $this->git('rm', '-rq', '--cached', 'custom/plugins/AcmePlugin');
         $this->commit();
