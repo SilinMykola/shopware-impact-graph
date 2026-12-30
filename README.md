@@ -42,6 +42,16 @@ impact-graph symbol 'Shopware\Core\Content\Product\SalesChannel\Listing\ProductL
 
 `diff` compares the working tree with the commit where your branch left the base. Without a base it shows uncommitted changes. New files must be known to git (`git add`).
 
+### A plugin with its own git
+
+If a plugin has its own git repository, start `diff` in its folder, or name the folder with `--path`:
+
+```bash
+cd custom/plugins/AcmePlugin && /path/to/shopware/vendor/bin/impact-graph diff origin/main
+```
+
+The base is a branch of the plugin, and the report shows what the change affects in the whole shop. This also works for a plugin that is a link to a folder outside the shop. In the root of the shop, `diff` compares the shop and names the plugins that have their own git.
+
 ## The service container
 
 Decorators, listeners, message handlers and commands come from the service container that Symfony writes to `var/cache` in debug mode. If it is not there, the report says so and shows the rest. Run this command in the folder of the shop to create it:
@@ -66,7 +76,7 @@ Two views: **Steps**, from the cause to its effects, and **Network**, a live map
 
 | Option | Meaning |
 |---|---|
-| `--path=DIR` | a path inside the Shopware project, default: current directory |
+| `--path=DIR` | a path inside the Shopware project, default: current directory. `diff` compares the git repository that is the nearest to it |
 | `--depth=N` | levels of callers to follow for a change, default 2 |
 | `--format=text\|json\|html\|markdown` | default: text. `markdown` has only what to check |
 | `--output=FILE` | write to a file |

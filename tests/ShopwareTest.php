@@ -3,7 +3,7 @@ declare(strict_types=1);
 
 namespace ImpactGraph\Tests;
 
-use ImpactGraph\{Analyzer, Graph, TextRenderer};
+use ImpactGraph\{Analyzer, Git, Graph, TextRenderer};
 use ImpactGraph\Shopware\Project;
 use PHPUnit\Framework\TestCase;
 
@@ -173,6 +173,36 @@ final class ShopwareTest extends TestCase
         self::assertStringContainsString("## Changed files that are not followed\n- $plugin/DependencyInjection/Pass.php: service", (new TextRenderer())->render($graph));
     }
 
+    public function testAPluginWithItsOwnGitIsComparedInItsGit(): void
+    {
+        if (!property_exists(Git::class, 'prefix')) {
+            self::markTestSkipped('Needs the next version of the engine.');
+        }
+        $this->write('.gitignore', '/custom/plugins/AcmePlugin');
+        $this->git('rm', '-rq', '--cached', 'custom/plugins/AcmePlugin');
+        $this->commit();
+        $plugin = "$this->root/custom/plugins/AcmePlugin";
+        [$root, $this->root] = [$this->root, $plugin];
+        $this->git('init', '-q');
+        $this->commit();
+        $this->git('branch', 'base');
+        $this->root = $root;
+        foreach (['custom/plugins/AcmePlugin/src/Caller.php', 'src/Caller.php'] as $file) {
+            $this->write($file, str_replace('return $this', 'return 1 + $this', (string)file_get_contents("$root/$file")));
+        }
+        [$code, $report] = $this->command('diff base', "$plugin/src");
+        self::assertSame(0, $code);
+        self::assertStringStartsWith('# Changes in custom/plugins/AcmePlugin since ', $report);
+        self::assertStringContainsString('## Changed: Acme\Plugin\Caller::run (custom/plugins/AcmePlugin/src/Caller.php:', $report);
+        self::assertStringContainsString('- called by Acme\Plugin\Service::start (custom/plugins/AcmePlugin/src/Service.php:', $report);
+        self::assertStringNotContainsString('App\Caller', $report);
+
+        [, $report] = $this->command('diff');
+        self::assertStringStartsWith('# Changes since ', $report);
+        self::assertStringContainsString('their changes are not in this report: custom/plugins/AcmePlugin. Start in one of them', $report);
+        self::assertStringContainsString('## Changed: App\Caller::run', $report);
+    }
+
     public function testARouteWithAPathFromConstants(): void
     {
         $this->write('src/Paths.php', "<?php namespace App; class Paths { public const PREVIEW = self::BLOG . 'preview/'; private const BLOG = '/blog/'; }");
@@ -323,10 +353,10 @@ final class ShopwareTest extends TestCase
     }
 
     /** @return array{int, string} exit code and output */
-    private function command(string $arguments): array
+    private function command(string $arguments, ?string $path = null): array
     {
         exec(escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg(dirname(__DIR__) . '/bin/impact-graph') . " $arguments --path="
-            . escapeshellarg($this->root) . ' 2>&1', $output, $code);
+            . escapeshellarg($path ?? $this->root) . ' 2>&1', $output, $code);
         return [$code, implode("\n", $output)];
     }
 
