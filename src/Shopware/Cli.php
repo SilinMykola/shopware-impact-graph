@@ -9,8 +9,8 @@ final class Cli extends \ImpactGraph\Cli
     protected const USAGE = <<<'TXT'
         Shows what a change affects in a Shopware 6 project.
 
-          impact-graph diff [base]           changes since the branch left "base" (default HEAD: uncommitted changes)
-          impact-graph symbol Class[::method]
+          shopware-impact-graph diff [base]  changes since the branch left "base" (default HEAD: uncommitted changes)
+          shopware-impact-graph symbol Class[::method]
 
           --path=DIR      a path inside the project (default: current directory)
           --depth=N       levels of callers to follow (default 2)

@@ -293,6 +293,8 @@ final class ShopwareTest extends TestCase
         [$code, $help] = $this->command('--help');
         self::assertSame(0, $code);
         self::assertStringStartsWith('Shows what a change affects in a Shopware 6 project.', $help);
+        self::assertStringContainsString("\n  shopware-impact-graph diff [base] ", $help);
+        self::assertStringContainsString("\n  shopware-impact-graph symbol Class[::method]\n", $help);
         self::assertDoesNotMatchRegularExpression('/impact-graph (project|module|pr|mcp)|--coverage|--remote|Magento/', $help);
         foreach (['', 'project', 'module Acme', 'pr 1', 'mcp', 'symbol', 'diff HEAD --coverage=x', 'diff --remote=x', 'diff --format=xml'] as $arguments) {
             self::assertSame([2, $help], $this->command($arguments));
