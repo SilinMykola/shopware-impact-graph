@@ -1,0 +1,54 @@
+name: CI
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    name: Tests (PHP ${{ matrix.php }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        php: ['8.2', '8.3', '8.4', '8.5']
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+        with:
+          php-version: ${{ matrix.php }}
+          coverage: none
+      - run: composer validate --strict
+      - run: composer install --no-interaction --no-progress --prefer-dist
+      - run: composer test
+
+  clone:
+    name: Works from a clone
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+        with:
+          php-version: '8.2'
+          coverage: none
+      - run: composer install --no-dev --no-interaction --no-progress --prefer-dist
+      - run: |
+          shop="$RUNNER_TEMP/shop"
+          mkdir -p "$shop/bin" "$shop/src" "$shop/vendor/shopware/core"
+          touch "$shop/bin/console"
+          echo '{"autoload": {"psr-4": {"App\\": "src/"}}}' > "$shop/composer.json"
+          cat > "$shop/src/Foo.php" <<'PHP'
+          <?php namespace App; class Foo { public function load() {} }
+          PHP
+          cat > "$shop/src/Bar.php" <<'PHP'
+          <?php namespace App; class Bar { public function run(Foo $foo) { $foo->load(); } }
+          PHP
+          bin/impact-graph symbol 'App\Foo::load' --path="$shop" | tee /dev/stderr | grep -qF 'called by App\Bar::run'
