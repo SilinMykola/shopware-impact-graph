@@ -393,7 +393,7 @@ final class ShopwareContainerTest extends TestCase
         if (is_readable("$this->root/" . self::CONTAINER)) {
             self::markTestSkipped('This user can read every file.');
         }
-        $output = (string)shell_exec(implode(' ', array_map('escapeshellarg', [PHP_BINARY, dirname(__DIR__) . '/bin/impact-graph',
+        $output = (string)shell_exec(implode(' ', array_map('escapeshellarg', [PHP_BINARY, dirname(__DIR__) . '/bin/shopware-impact-graph',
             'symbol', 'Core\Foo::load', "--path=$this->root"])) . ' 2>&1');
         self::assertStringContainsString('called by Core\Caller::run', $output);
         self::assertStringContainsString('could not be read', $output);

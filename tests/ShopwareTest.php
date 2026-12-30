@@ -4,10 +4,7 @@ declare(strict_types=1);
 namespace ImpactGraph\Tests;
 
 use ImpactGraph\{Analyzer, Graph, TextRenderer};
-use ImpactGraph\Magento\McpServer;
-use ImpactGraph\Magento\Project as Magento;
-use ImpactGraph\Project;
-use ImpactGraph\Shopware\Project as Shopware;
+use ImpactGraph\Shopware\Project;
 use PHPUnit\Framework\TestCase;
 
 final class ShopwareTest extends TestCase
@@ -63,50 +60,55 @@ final class ShopwareTest extends TestCase
         exec('rm -rf ' . escapeshellarg($this->root) . ' ' . escapeshellarg("$this->root-outside") . ' ' . escapeshellarg("$this->root-link"));
     }
 
-    public function testThePlatformIsTheNearestOne(): void
+    public function testTheShopIsTheNearestOne(): void
     {
-        $platforms = [Magento::class, Shopware::class];
         $root = (string)realpath($this->root);
-        self::assertSame([Shopware::class, $root], Project::find("$this->root/custom/plugins/AcmePlugin/src", $platforms));
+        self::assertSame($root, Project::find("$this->root/custom/plugins/AcmePlugin/src"));
 
         // A plugin can have its own copy of the core for static analysis. It is not a shop.
         $this->write('custom/plugins/AcmePlugin/vendor/shopware/core/composer.json', '{}');
-        self::assertSame([Shopware::class, $root], Project::find("$this->root/custom/plugins/AcmePlugin/src", $platforms));
+        self::assertSame($root, Project::find("$this->root/custom/plugins/AcmePlugin/src"));
 
-        $this->write('magento/app/etc/di.xml', '<config/>');
-        self::assertSame([Magento::class, "$root/magento"], Project::find("$this->root/magento/app", $platforms));
+        $this->write('other/vendor/shopware/core/composer.json', '{}');
+        $this->write('other/bin/console', '');
+        self::assertSame("$root/other", Project::find("$this->root/other/vendor"));
+    }
 
-        $this->expectExceptionMessage('No Magento or Shopware project found at or above: /');
-        Project::find('/', $platforms);
+    public function testAProjectOfAnotherPlatformIsNotFound(): void
+    {
+        $magento = "$this->root-outside";
+        mkdir("$magento/app/etc", 0777, true);
+        touch("$magento/app/etc/di.xml");
+        $this->expectExceptionMessage("No Shopware project found at or above: $magento");
+        Project::find($magento);
     }
 
     public function testAPathInsideALinkedPluginBelongsToTheShopWithTheLink(): void
     {
-        $platforms = [Magento::class, Shopware::class];
-        $shop = [Shopware::class, (string)realpath($this->root)];
+        $shop = (string)realpath($this->root);
         mkdir("$this->root-outside/custom/plugins", 0777, true);
         rename("$this->root/custom/plugins/AcmePlugin", "$this->root-outside/custom/plugins/AcmePlugin");
         symlink("$this->root-outside/custom/plugins/AcmePlugin", "$this->root/custom/plugins/AcmePlugin");
         $plugin = "$this->root/custom/plugins/AcmePlugin";
-        self::assertSame($shop, Project::find("$plugin/src", $platforms));
-        self::assertSame($shop, Project::find("$this->root/none/../custom/./plugins/AcmePlugin/", $platforms));
+        self::assertSame($shop, Project::find("$plugin/src"));
+        self::assertSame($shop, Project::find("$this->root/none/../custom/./plugins/AcmePlugin/"));
 
         // The folder of the plugin is in another shop.
         mkdir("$this->root-outside/vendor/shopware/core", 0777, true);
         mkdir("$this->root-outside/bin");
         touch("$this->root-outside/bin/console");
-        self::assertSame($shop, Project::find("$plugin/src", $platforms));
+        self::assertSame($shop, Project::find("$plugin/src"));
 
         // A link from outside into a shop.
         symlink("$this->root/src", "$this->root-link");
-        self::assertSame($shop, Project::find("$this->root-link", $platforms));
+        self::assertSame($shop, Project::find("$this->root-link"));
 
         $directory = (string)getcwd();
         chdir("$this->root/bin");
         try {
-            self::assertSame($shop, Project::find('../custom/plugins/AcmePlugin/src', $platforms));
-            $this->expectExceptionMessage('No Magento or Shopware project found at or above: ../../none');
-            Project::find('../../none', $platforms);
+            self::assertSame($shop, Project::find('../custom/plugins/AcmePlugin/src'));
+            $this->expectExceptionMessage('No Shopware project found at or above: ../../none');
+            Project::find('../../none');
         } finally {
             chdir($directory);
         }
@@ -131,7 +133,7 @@ final class ShopwareTest extends TestCase
             'Swag\Market\Caller::run' => ['vendor/swag/market/src/Caller.php', true],
         ], $callers);
         self::assertSame('test', $graph->nodes['Shopware\Core\Test\FooTest::testLoad']['kind']);
-        $files = array_map('realpath', (new Shopware($this->root))->files());
+        $files = array_map('realpath', (new Project($this->root))->files());
         self::assertSame(array_unique($files), $files);
     }
 
@@ -271,7 +273,7 @@ final class ShopwareTest extends TestCase
     public function testTestsWithTheNearestConfiguration(): void
     {
         $plugin = 'custom/plugins/AcmePlugin';
-        $shop = new Shopware($this->root);
+        $shop = new Project($this->root);
         self::assertSame(['phpunit', null], $shop->testCommand("$plugin/tests/Unit/FooTest.php"));
 
         $this->write('phpunit.xml.dist', '');
@@ -286,18 +288,23 @@ final class ShopwareTest extends TestCase
         self::assertStringNotContainsString('Magento', $report);
     }
 
-    public function testCommandsThatDoNotSupportShopwareSaySo(): void
+    public function testDiffAndSymbolAreTheOnlyCommands(): void
     {
-        foreach (['project' => 'project', 'module Acme' => 'module', 'pr 1' => 'pr', 'diff HEAD --coverage=x' => '--coverage'] as $arguments => $name) {
-            self::assertSame([1, "$name does not support Shopware yet"], $this->command($arguments));
+        [$code, $help] = $this->command('--help');
+        self::assertSame(0, $code);
+        self::assertStringStartsWith('Shows what a change affects in a Shopware 6 project.', $help);
+        self::assertDoesNotMatchRegularExpression('/impact-graph (project|module|pr|mcp)|--coverage|--remote|Magento/', $help);
+        foreach (['', 'project', 'module Acme', 'pr 1', 'mcp', 'symbol', 'diff HEAD --coverage=x', 'diff --remote=x', 'diff --format=xml'] as $arguments) {
+            self::assertSame([2, $help], $this->command($arguments));
         }
-        $answer = (new McpServer($this->root))->handle(['jsonrpc' => '2.0', 'id' => 1, 'method' => 'tools/call',
-            'params' => ['name' => 'magento_impact_of_symbol', 'arguments' => ['symbol' => self::LOAD]]]);
-        self::assertSame(['content' => [['type' => 'text', 'text' => 'mcp does not support Shopware yet']], 'isError' => true], $answer['result']);
 
         [$code, $output] = $this->command('symbol ' . escapeshellarg(self::LOAD));
         self::assertSame(0, $code);
         self::assertStringContainsString('called by App\Caller::run (src/Caller.php:3)', $output);
+        self::assertStringContainsString('Service::start', $output);
+        self::assertStringNotContainsString('Service::start', $this->command('symbol ' . escapeshellarg(self::LOAD) . ' --depth=1')[1]);
+        $this->write('src/Caller.php', str_replace('run()', 'start()', (string)file_get_contents("$this->root/src/Caller.php")));
+        self::assertStringContainsString('App\Caller::start', $this->command('diff --format=markdown')[1]);
     }
 
     public function testTheShopIsOnlyRead(): void
@@ -316,13 +323,13 @@ final class ShopwareTest extends TestCase
     /** @return array{int, string} exit code and output */
     private function command(string $arguments): array
     {
-        exec(escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg(dirname(__DIR__) . '/bin/impact-graph') . " $arguments --path="
+        exec(escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg(dirname(__DIR__) . '/bin/shopware-impact-graph') . " $arguments --path="
             . escapeshellarg($this->root) . ' 2>&1', $output, $code);
         return [$code, implode("\n", $output)];
     }
 
     private function analyzer(): Analyzer
     {
-        return new Analyzer(new Shopware($this->root));
+        return new Analyzer(new Project($this->root));
     }
 }
