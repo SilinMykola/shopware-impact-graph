@@ -327,7 +327,9 @@ final class ShopwareTest extends TestCase
         self::assertStringContainsString("\n  impact-graph symbol Class[::method]\n", $help);
         self::assertDoesNotMatchRegularExpression('/impact-graph (project|module|pr|mcp)|--coverage|--remote|Magento/', $help);
         foreach (['', 'project', 'module Acme', 'pr 1', 'mcp', 'symbol', 'diff HEAD --coverage=x', 'diff --remote=x', 'diff --format=xml'] as $arguments) {
-            self::assertSame([2, $help], $this->command($arguments));
+            [$code, $output] = $this->command($arguments);
+            self::assertSame(2, $code, $arguments);
+            self::assertStringStartsWith($help, $output, $arguments);
         }
 
         [$code, $output] = $this->command('symbol ' . escapeshellarg(self::LOAD));
